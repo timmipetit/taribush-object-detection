@@ -1,16 +1,20 @@
 """Train a Teachable-Machine-compatible classifier from captured samples.
 
-Reads images from <input>/<label>/*.jpg, fine-tunes a small dense head on top
-of a frozen MobileNetV2 feature extractor, and writes <output>/model.tflite
-plus <output>/labels.txt in Teachable Machine format ("0 label0\\n1 label1\\n").
+Reads images from <input>/<label>/*.jpg, fine-tunes a small dropout+dense head
+on top of a frozen MobileNetV2 feature extractor with per-epoch image
+augmentation, and writes <output>/model.tflite plus <output>/labels.txt in
+Teachable Machine format ("0 label0\\n1 label1\\n").
 
 Preprocessing mirrors detect_objects.py exactly:
   RGB -> center-crop to square -> resize 224x224 -> (x / 127.5) - 1.0
+Augmentation (training only): horizontal flip, ±18° rotation, ±10% zoom,
+±15% brightness. The exported TFLite model has no augmentation layers.
 """
 
 import argparse
 import logging
 import os
+import random
 import sys
 from pathlib import Path
 
@@ -54,12 +58,35 @@ def discover_dataset(input_dir: Path) -> tuple[list[str], list[Path], list[int]]
     return labels, paths, ys
 
 
+def stratified_split(paths: list[Path], ys: list[int], n_classes: int,
+                     val_frac: float, seed: int = 42):
+    """Split per class so every class is represented in val (when it has ≥2 samples)."""
+    rng = random.Random(seed)
+    by_class: dict[int, list[Path]] = {i: [] for i in range(n_classes)}
+    for p, y in zip(paths, ys):
+        by_class[y].append(p)
+    train_paths, train_ys, val_paths, val_ys = [], [], [], []
+    for cls, items in by_class.items():
+        rng.shuffle(items)
+        n_val = max(1, int(round(len(items) * val_frac))) if len(items) >= 5 else 0
+        val_paths.extend(items[:n_val])
+        val_ys.extend([cls] * n_val)
+        train_paths.extend(items[n_val:])
+        train_ys.extend([cls] * (len(items) - n_val))
+    return train_paths, train_ys, val_paths, val_ys
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--input", type=Path, default=Path("data/training"))
     parser.add_argument("--output", type=Path, default=Path("data/usb"))
-    parser.add_argument("--epochs", type=int, default=15)
-    parser.add_argument("--batch-size", type=int, default=8)
+    parser.add_argument("--epochs", type=int, default=30)
+    parser.add_argument("--batch-size", type=int, default=16)
+    parser.add_argument("--val-frac", type=float, default=0.2)
+    parser.add_argument("--patience", type=int, default=6,
+                        help="EarlyStopping patience on val_loss")
+    parser.add_argument("--no-augment", action="store_true",
+                        help="Disable augmentation (faster, lower generalization)")
     parser.add_argument("--log", type=Path, default=Path("data/training.log"))
     args = parser.parse_args()
 
@@ -68,12 +95,11 @@ def main() -> int:
     logging.info("Input:  %s", args.input.resolve())
     logging.info("Output: %s", args.output.resolve())
 
-    # Import TF lazily so --help works even without it installed.
     os.environ.setdefault("TF_CPP_MIN_LOG_LEVEL", "2")
     try:
         import tensorflow as tf
     except ImportError as e:
-        logging.error("TensorFlow is required for training. Install with: pip install '.[train]'")
+        logging.error("TensorFlow is required for training. Install with: uv sync --extra train")
         logging.error("Import error: %s", e)
         return 2
 
@@ -83,12 +109,22 @@ def main() -> int:
     n_classes = len(labels)
     logging.info("Found %d classes, %d total samples", n_classes, len(paths))
 
-    logging.info("Loading and preprocessing images...")
-    X = np.stack([load_image(p) for p in paths], axis=0)
-    y = np.asarray(ys, dtype=np.int32)
-    logging.info("Image tensor shape: %s", X.shape)
+    train_paths, train_ys, val_paths, val_ys = stratified_split(
+        paths, ys, n_classes, args.val_frac
+    )
+    logging.info("Train: %d samples — Val: %d samples", len(train_paths), len(val_paths))
 
-    logging.info("Loading MobileNetV2 (ImageNet weights, frozen)...")
+    logging.info("Loading and preprocessing images...")
+    X_train = np.stack([load_image(p) for p in train_paths], axis=0)
+    y_train = np.asarray(train_ys, dtype=np.int32)
+    if val_paths:
+        X_val = np.stack([load_image(p) for p in val_paths], axis=0)
+        y_val = np.asarray(val_ys, dtype=np.int32)
+    else:
+        X_val = y_val = None
+    logging.info("Train tensor shape: %s", X_train.shape)
+
+    logging.info("Building model (MobileNetV2 frozen + augmentation + dropout head)...")
     backbone = tf.keras.applications.MobileNetV2(
         input_shape=(IMG_SIZE, IMG_SIZE, 3),
         include_top=False,
@@ -97,51 +133,91 @@ def main() -> int:
     )
     backbone.trainable = False
 
-    # Pre-compute features once: massive speedup vs. running the backbone every epoch.
-    logging.info("Extracting features (one-time pass through MobileNetV2)...")
-    features = backbone.predict(X, batch_size=args.batch_size, verbose=0)
-    logging.info("Feature tensor shape: %s", features.shape)
-
+    # Reusable head, so the trained weights are shared between the training
+    # graph (with augmentation) and the inference graph (without).
     head = tf.keras.Sequential([
-        tf.keras.layers.Input(shape=(features.shape[1],)),
+        tf.keras.layers.InputLayer(input_shape=(backbone.output_shape[-1],)),
+        tf.keras.layers.Dropout(0.3),
+        tf.keras.layers.Dense(64, activation="relu"),
+        tf.keras.layers.Dropout(0.3),
         tf.keras.layers.Dense(n_classes, activation="softmax"),
-    ])
-    head.compile(
+    ], name="classifier_head")
+
+    train_inputs = tf.keras.Input(shape=(IMG_SIZE, IMG_SIZE, 3), name="image")
+    x = train_inputs
+    if not args.no_augment:
+        x = tf.keras.layers.RandomFlip("horizontal")(x)
+        x = tf.keras.layers.RandomRotation(0.05)(x)        # ±18°
+        x = tf.keras.layers.RandomZoom(0.1)(x)
+        x = tf.keras.layers.RandomBrightness(0.15, value_range=(-1.0, 1.0))(x)
+    x = backbone(x, training=False)
+    train_outputs = head(x)
+    train_model = tf.keras.Model(train_inputs, train_outputs, name="train_model")
+
+    train_model.compile(
         optimizer=tf.keras.optimizers.Adam(1e-3),
         loss="sparse_categorical_crossentropy",
         metrics=["accuracy"],
     )
 
-    logging.info("Training head for %d epochs (batch=%d)...", args.epochs, args.batch_size)
-
     class LogCallback(tf.keras.callbacks.Callback):
         def on_epoch_end(self, epoch, logs=None):
             logs = logs or {}
-            logging.info(
-                "  epoch %d/%d - loss=%.4f acc=%.4f",
-                epoch + 1, args.epochs, logs.get("loss", 0.0), logs.get("accuracy", 0.0),
-            )
+            msg = (f"  epoch {epoch + 1}/{args.epochs}"
+                   f" - loss={logs.get('loss', 0.0):.4f}"
+                   f" acc={logs.get('accuracy', 0.0):.4f}")
+            if "val_loss" in logs:
+                msg += (f" - val_loss={logs['val_loss']:.4f}"
+                        f" val_acc={logs.get('val_accuracy', 0.0):.4f}")
+            logging.info(msg)
 
-    head.fit(
-        features, y,
+    callbacks = [LogCallback()]
+    val_data = None
+    if X_val is not None:
+        val_data = (X_val, y_val)
+        callbacks.append(tf.keras.callbacks.EarlyStopping(
+            monitor="val_loss",
+            patience=args.patience,
+            restore_best_weights=True,
+            verbose=0,
+        ))
+
+    logging.info("Training up to %d epochs (batch=%d, augment=%s, val_frac=%.2f)...",
+                 args.epochs, args.batch_size, not args.no_augment, args.val_frac)
+    train_model.fit(
+        X_train, y_train,
+        validation_data=val_data,
         epochs=args.epochs,
         batch_size=args.batch_size,
         shuffle=True,
         verbose=0,
-        callbacks=[LogCallback()],
+        callbacks=callbacks,
     )
 
-    # Combine backbone + head into a single model so the .tflite takes raw images.
-    logging.info("Building combined backbone+head model for export...")
-    inputs = tf.keras.Input(shape=(IMG_SIZE, IMG_SIZE, 3))
-    full = tf.keras.Model(inputs=inputs, outputs=head(backbone(inputs, training=False)))
+    if val_data is not None:
+        loss, acc = train_model.evaluate(X_val, y_val, verbose=0)
+        logging.info("Best val_loss=%.4f val_acc=%.4f", loss, acc)
+        # Per-class accuracy on the val set — quick sanity check.
+        preds = train_model.predict(X_val, batch_size=args.batch_size, verbose=0).argmax(axis=1)
+        for cls_idx, name in enumerate(labels):
+            mask = y_val == cls_idx
+            if mask.any():
+                cls_acc = (preds[mask] == cls_idx).mean()
+                logging.info("  val acc[%s] = %.3f (n=%d)", name, cls_acc, int(mask.sum()))
+
+    # Build the inference graph WITHOUT augmentation layers so the exported
+    # .tflite is lean and predictable.
+    logging.info("Building inference model for export...")
+    inf_inputs = tf.keras.Input(shape=(IMG_SIZE, IMG_SIZE, 3), name="image")
+    inf_outputs = head(backbone(inf_inputs, training=False))
+    inference_model = tf.keras.Model(inf_inputs, inf_outputs, name="inference_model")
 
     args.output.mkdir(parents=True, exist_ok=True)
     model_path = args.output / "model.tflite"
     labels_path = args.output / "labels.txt"
 
     logging.info("Converting to TFLite...")
-    converter = tf.lite.TFLiteConverter.from_keras_model(full)
+    converter = tf.lite.TFLiteConverter.from_keras_model(inference_model)
     converter.optimizations = [tf.lite.Optimize.DEFAULT]
     tflite_bytes = converter.convert()
     model_path.write_bytes(tflite_bytes)

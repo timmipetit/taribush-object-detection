@@ -205,3 +205,12 @@ cython_debug/
 marimo/_static/
 marimo/_lsp/
 __marimo__/
+
+# Project data: training samples, generated models/labels, runtime logs/locks
+data/training/
+data/usb/*.tflite
+data/usb/*.txt
+data/usb/*.mp3
+data/*.log
+data/.train.lock
+data/.train.status.json

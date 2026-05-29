@@ -7,5 +7,22 @@ requires-python = "==3.11.*"
 dependencies = [
     "numpy<2",
     "opencv-python>=4.11.0.86",
-    "tflite-runtime>=2.14.0",
+    # ai-edge-litert: Google's actively-maintained successor to tflite-runtime.
+    # Tracks current TFLite schema so models from current TF versions load cleanly.
+    # Only ships Linux wheels; detection is Pi-only anyway. On macOS, install
+    # the [train] extra and use tensorflow's tf.lite instead.
+    "ai-edge-litert>=1.0 ; sys_platform == 'linux'",
+]
+
+[project.optional-dependencies]
+# Web UI for capturing training data and triggering training.
+web = [
+    "flask>=3.0",
+    "pillow>=10.0",
+]
+# Training stack. Heavy on the Pi; may need to run on a dev machine instead.
+# See README for the fallback workflow.
+train = [
+    "tensorflow>=2.15",
+    "pillow>=10.0",
 ]

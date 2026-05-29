@@ -1,0 +1,22 @@
+[Unit]
+Description=Taribush — web UI + object detection
+After=pulseaudio.service network-online.target local-fs.target
+Wants=network-online.target local-fs.target
+
+[Service]
+Environment="PYTHONUNBUFFERED=1"
+Environment="XDG_RUNTIME_DIR=/run/user/1000"
+Environment="PULSE_SERVER=unix:/run/user/1000/pulse/native"
+# Auto-start detect_objects.py once app.py is up. Comment this out to require
+# manually clicking "Start detection" in the web UI after boot.
+Environment="AUTO_START_DETECTION=1"
+ExecStart=/home/pi/.local/bin/uv run app.py
+WorkingDirectory=/home/pi/taribush-object-detection
+User=pi
+Restart=on-failure
+RestartSec=10
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=graphical.target

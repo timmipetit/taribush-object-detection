@@ -4,33 +4,58 @@ import time
 from datetime import datetime
 import subprocess
 import os
-import tflite_runtime.interpreter as tflite
+from ai_edge_litert.interpreter import Interpreter as TfliteInterpreter
 
 # === CONFIG ===
 USB_MOUNT_BASE = "/media"  # Raspberry Pi OS mounts USB sticks here
+SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
+LOCAL_FALLBACK_DIR = os.path.join(SCRIPT_DIR, "data", "usb")
 CONFIDENCE_THRESHOLD = 0.5
 DETECTION_TIME_THRESHOLD = 3   # Seconds of detection before playing
 LOSS_TIME_THRESHOLD = 3        # Seconds of no detection before stopping
 
 
+def _tflite_in(directory):
+    """Return (directory, model_path) if directory holds a .tflite, else (None, None)."""
+    try:
+        entries = os.listdir(directory)
+    except OSError:
+        return (None, None)
+    for f in entries:
+        if f.endswith(".tflite"):
+            return (directory, os.path.join(directory, f))
+    return (None, None)
+
+
 def find_usb_content():
-    """Find a USB stick containing a .tflite model and labels.txt. Returns (stick_path, model_path) or (None, None)."""
-    for user_dir in os.listdir(USB_MOUNT_BASE):
-        user_path = os.path.join(USB_MOUNT_BASE, user_dir)
-        if not os.path.isdir(user_path):
-            continue
-        for stick in os.listdir(user_path):
-            stick_path = os.path.join(user_path, stick)
-            if not os.path.isdir(stick_path):
+    """Find a .tflite model. Priority: MODEL_DIR env var -> USB stick under /media -> local data/usb/.
+    Returns (content_dir, model_path) or (None, None)."""
+    override = os.environ.get("MODEL_DIR")
+    if override:
+        found = _tflite_in(override)
+        if found[0]:
+            print(f"Using MODEL_DIR override: {override}")
+            return found
+        print(f"MODEL_DIR={override} set but no .tflite there; trying USB / local fallback")
+
+    if os.path.isdir(USB_MOUNT_BASE):
+        for user_dir in os.listdir(USB_MOUNT_BASE):
+            user_path = os.path.join(USB_MOUNT_BASE, user_dir)
+            if not os.path.isdir(user_path):
                 continue
-            try:
-                entries = os.listdir(stick_path)
-            except OSError as e:
-                print(f"Skipping {stick_path}: {e}")
-                continue
-            for f in entries:
-                if f.endswith(".tflite"):
-                    return (stick_path, os.path.join(stick_path, f))
+            for stick in os.listdir(user_path):
+                stick_path = os.path.join(user_path, stick)
+                if not os.path.isdir(stick_path):
+                    continue
+                found = _tflite_in(stick_path)
+                if found[0]:
+                    return found
+
+    found = _tflite_in(LOCAL_FALLBACK_DIR)
+    if found[0]:
+        print(f"No USB stick with a .tflite found; using local fallback: {LOCAL_FALLBACK_DIR}")
+        return found
+
     return (None, None)
 
 
@@ -56,10 +81,14 @@ def stop_audio(proc):
 print("Looking for USB stick with a .tflite model...")
 usb_path, model_path = find_usb_content()
 if not usb_path:
-    print("No USB stick found with a .tflite model. Please insert a USB stick containing:")
+    print("No .tflite model found. Tried:")
+    print(f"  - MODEL_DIR env var (set to: {os.environ.get('MODEL_DIR', '<unset>')})")
+    print(f"  - USB sticks under {USB_MOUNT_BASE}/")
+    print(f"  - local fallback {LOCAL_FALLBACK_DIR}/")
+    print("Expected files (in whichever location is used):")
     print("  - a .tflite model file")
     print("  - labels.txt")
-    print("  - scene1.mp3, scene2.mp3, ... (matching the labels)")
+    print("  - <label>.mp3 per label (optional)")
     exit(1)
 
 print(f"Found content on: {usb_path}")
@@ -83,7 +112,7 @@ for label in labels:
 print(f"Loaded {len(scenes)} scene(s) with audio: {', '.join(scenes.keys())}")
 
 # === Load TFLite model ===
-interpreter = tflite.Interpreter(model_path=model_path)
+interpreter = TfliteInterpreter(model_path=model_path)
 interpreter.allocate_tensors()
 
 input_details = interpreter.get_input_details()

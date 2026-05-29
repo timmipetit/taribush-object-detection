@@ -1,0 +1,74 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Taribush — training data capture</title>
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+  <header>
+    <h1>Training data capture</h1>
+    <p id="mode-hint" class="hint"></p>
+  </header>
+
+  <section id="detection-panel">
+    <h2>Detection</h2>
+    <div class="row">
+      <span>Status: <strong id="detection-state">unknown</strong></span>
+      <button id="btn-detection-start">Start detection</button>
+      <button id="btn-detection-stop">Stop detection</button>
+    </div>
+    <pre id="detection-log" class="log"></pre>
+  </section>
+
+  <section id="capture-panel">
+    <h2>Capture</h2>
+    <div class="row">
+      <div class="stream-wrap">
+        <img id="stream" alt="webcam stream (closed)">
+        <div id="stream-placeholder">Camera off</div>
+      </div>
+      <div class="capture-controls">
+        <label>Label:
+          <select id="label-select">
+            <option value="">(new label below)</option>
+          </select>
+        </label>
+        <label>New label:
+          <input id="label-input" type="text" placeholder="e.g. empty, person, dog" maxlength="40">
+        </label>
+        <button id="btn-capture" disabled>Capture (space)</button>
+        <button id="btn-camera-toggle">Open camera</button>
+        <p class="hint">Stop detection first to free the camera.</p>
+      </div>
+    </div>
+    <div id="sample-counts"></div>
+    <div class="row" id="dataset-actions">
+      <button id="btn-export">Export dataset (.zip)</button>
+      <button id="btn-import">Import dataset (.zip)</button>
+      <input id="import-file" type="file" accept=".zip,application/zip" hidden>
+      <span id="import-status" class="hint"></span>
+    </div>
+  </section>
+
+  <section id="audio-panel">
+    <h2>Audio (MP3 per label)</h2>
+    <p class="hint">
+      Detector plays <code>data/usb/&lt;label&gt;.mp3</code> when a scene is recognized
+      for 3 seconds. Upload one per label.
+    </p>
+    <div id="audio-list">Loading…</div>
+  </section>
+
+  <section id="train-panel">
+    <h2>Train</h2>
+    <div class="row">
+      <button id="btn-train">Train model</button>
+      <span id="train-state">idle</span>
+    </div>
+    <pre id="train-log" class="log"></pre>
+  </section>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>

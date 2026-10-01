@@ -30,9 +30,12 @@ ROOT = Path(__file__).parent.resolve()
 DATA_DIR = ROOT / "data"
 TRAINING_DIR = DATA_DIR / "training"
 OUTPUT_DIR = DATA_DIR / "usb"
-DETECTION_LOG = DATA_DIR / "detection.log"
-TRAINING_LOG = DATA_DIR / "training.log"
-TRAIN_STATUS = DATA_DIR / ".train.status.json"
+# Logs and ephemeral status files go to $LOG_DIR if set (e.g. a tmpfs like
+# /run/taribush) so the SD card isn't hammered with continuous writes.
+LOG_DIR = Path(os.environ.get("LOG_DIR") or DATA_DIR)
+DETECTION_LOG = LOG_DIR / "detection.log"
+TRAINING_LOG = LOG_DIR / "training.log"
+TRAIN_STATUS = LOG_DIR / ".train.status.json"
 
 LABEL_RE = re.compile(r"^[a-zA-Z0-9_\-]{1,40}$")
 CAMERA_INDEX = int(os.environ.get("CAMERA_INDEX", "0"))
@@ -199,6 +202,7 @@ training = ProcessManager("training", TRAINING_LOG)
 def _ensure_dirs() -> None:
     TRAINING_DIR.mkdir(parents=True, exist_ok=True)
     OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
+    LOG_DIR.mkdir(parents=True, exist_ok=True)
 
 
 def _label_dirs() -> list[Path]:

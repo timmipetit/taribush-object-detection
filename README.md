@@ -105,6 +105,44 @@ If an old `object-detection.service` is still present on a previous install,
 disable it: `sudo systemctl disable --now object-detection.service` — both
 units would fight over `/dev/video0`.
 
+## Resilience (SD card + hangs)
+
+The Pi is hard-power-cycled in normal use (escape-room switch). Two
+mitigations are baked into the systemd unit and recommended config:
+
+**1. Logs on tmpfs (no SD writes from runtime logs).** The unit sets
+`RuntimeDirectory=taribush` (auto-created at `/run/taribush` as tmpfs) and
+`Environment="LOG_DIR=/run/taribush"`. `detection.log`, `training.log`, and
+`.train.status.json` go there instead of `data/`. Logs vanish on reboot —
+that's fine, since `journalctl -u taribush.service` keeps the durable copy.
+
+**2. System watchdog (auto-reboot on kernel/system hang).** On the Pi, edit
+`/etc/systemd/system.conf.d/10-watchdog.conf` (create the dir if missing):
+
+```ini
+[Manager]
+RuntimeWatchdogSec=15s
+RebootWatchdogSec=2min
+```
+
+Then reload:
+
+```sh
+sudo mkdir -p /etc/systemd/system.conf.d
+sudo nano /etc/systemd/system.conf.d/10-watchdog.conf   # paste the snippet
+sudo systemctl daemon-reexec
+wdctl                                                   # confirm watchdog is armed
+```
+
+If the kernel or PID 1 stops responding, the BCM2835 hardware watchdog will
+reboot the Pi within 15s. The Pi 5 enables `bcm2835_wdt` by default; if
+`wdctl` says "No watchdog device available", add `dtparam=watchdog=on` to
+`/boot/firmware/config.txt` and reboot.
+
+This does NOT catch a hung Flask app — it catches kernel hangs. For app-level
+hangs, `Restart=on-failure` in the unit handles crashes; if the app gets
+wedged but doesn't crash, the only signal is the unreachable web UI.
+
 ## Why the web UI manages the detection process
 
 The device's webcam can only be held by one process at a time. Both `app.py`

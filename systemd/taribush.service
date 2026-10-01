@@ -10,6 +10,11 @@ Environment="PULSE_SERVER=unix:/run/user/1000/pulse/native"
 # Auto-start detect_objects.py once app.py is up. Comment this out to require
 # manually clicking "Start detection" in the web UI after boot.
 Environment="AUTO_START_DETECTION=1"
+# Route logs + ephemeral status to tmpfs (RuntimeDirectory below = /run/taribush)
+# so power cuts and continuous writes don't churn the SD card.
+Environment="LOG_DIR=/run/taribush"
+RuntimeDirectory=taribush
+RuntimeDirectoryMode=0755
 ExecStart=/home/pi/.local/bin/uv run app.py
 WorkingDirectory=/home/pi/taribush-object-detection
 User=pi

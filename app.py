@@ -151,6 +151,9 @@ class ProcessManager:
                 text=True,
                 bufsize=1,
                 env=env,
+                # Own process group, so stop() also kills grandchildren
+                # (e.g. the looping mpv started by detect_objects.py).
+                start_new_session=True,
             )
             pid = self.proc.pid
             proc_ref = self.proc
@@ -175,13 +178,22 @@ class ProcessManager:
             proc = self.proc
         if proc is None or proc.poll() is not None:
             return {"ok": True, "note": "not running"}
-        proc.terminate()
+        self._signal_group(proc, signal.SIGTERM)
         try:
             proc.wait(timeout=timeout)
         except subprocess.TimeoutExpired:
-            proc.kill()
+            self._signal_group(proc, signal.SIGKILL)
             proc.wait(timeout=2)
+        # Anything left in the group (e.g. mpv) once the parent is gone.
+        self._signal_group(proc, signal.SIGKILL)
         return {"ok": True}
+
+    @staticmethod
+    def _signal_group(proc: subprocess.Popen, sig: int) -> None:
+        try:
+            os.killpg(proc.pid, sig)
+        except (ProcessLookupError, PermissionError):
+            pass
 
     def status(self) -> dict:
         with self._lock:

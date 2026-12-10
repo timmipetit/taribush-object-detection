@@ -3,7 +3,6 @@ const $ = (id) => document.getElementById(id);
 const stream = $("stream");
 const streamPlaceholder = $("stream-placeholder");
 const btnCapture = $("btn-capture");
-const btnCameraToggle = $("btn-camera-toggle");
 const btnDetStart = $("btn-detection-start");
 const btnDetStop = $("btn-detection-stop");
 const btnTrain = $("btn-train");
@@ -58,7 +57,7 @@ const captureTarget = $("capture-target");
 // Capture always goes into the label whose photos are open below the preview.
 function updateCaptureButton() {
   btnCapture.disabled = !cameraOpen || !galleryLabel;
-  btnCapture.textContent = galleryLabel ? `Capture into "${galleryLabel}" (space)` : "Capture (space)";
+  btnCapture.textContent = galleryLabel ? `Capture into "${galleryLabel}" (or press the space button)` : "Capture (or press the space button)";
   captureTarget.textContent = galleryLabel
     ? ""
     : "Pick a label on the right (or create one) to capture into it.";
@@ -80,6 +79,15 @@ async function refreshSamples() {
   const data = await jsonFetch("/api/samples");
   const labels = data.labels || {};
   const names = Object.keys(labels).sort();
+
+  const np = $("new-photos");
+  const n = data.new_since_model;
+  np.hidden = !n;
+  if (n) {
+    np.textContent = `${n} new photo${n === 1 ? "" : "s"} since the last training` +
+      (data.model_time ? ` (${fmtModelTime(data.model_time)})` : "") +
+      ". Train again to use them in the game.";
+  }
 
   sampleCounts.innerHTML = "";
   if (names.length === 0) {
@@ -242,32 +250,6 @@ viewer.addEventListener("keydown", (e) => {
   if (e.key === "ArrowRight") { e.preventDefault(); openPhoto(viewerIndex + 1); }
 });
 
-async function openCamera() {
-  try {
-    await jsonFetch("/api/camera/open", { method: "POST" });
-    cameraOpen = true;
-    showStream(true);
-    btnCameraToggle.textContent = "Close camera";
-    updateCaptureButton();
-    updateModeHint();
-  } catch (e) {
-    alert("Could not open camera: " + e.message);
-  }
-}
-
-async function closeCamera() {
-  try {
-    await jsonFetch("/api/camera/close", { method: "POST" });
-  } catch (e) { /* ignore */ }
-  cameraOpen = false;
-  showStream(false);
-  btnCameraToggle.textContent = "Open camera";
-  updateCaptureButton();
-  updateModeHint();
-}
-
-btnCameraToggle.onclick = () => (cameraOpen ? closeCamera() : openCamera());
-
 async function capture() {
   const label = galleryLabel;
   if (!label || !cameraOpen) return;
@@ -309,11 +291,6 @@ btnDetStart.onclick = async () => {
     alert("Could not start detection: " + e.message);
     return;
   }
-  // Server closed the camera as part of starting detection.
-  cameraOpen = false;
-  showStream(false);
-  btnCameraToggle.textContent = "Open camera";
-  updateCaptureButton();
   pollDetection();
 };
 
@@ -356,17 +333,13 @@ importFile.onchange = async () => {
 };
 
 btnTrain.onclick = async () => {
-  if (!confirm("Train a new model? This will stop detection and may take several minutes.")) return;
+  if (!confirm("Train a new model? Detection pauses during training (10–20 minutes) and restarts with the new model.")) return;
   try {
     await jsonFetch("/api/train", { method: "POST" });
   } catch (e) {
     alert("Could not start training: " + e.message);
     return;
   }
-  cameraOpen = false;
-  showStream(false);
-  btnCameraToggle.textContent = "Open camera";
-  updateCaptureButton();
   pollTraining();
 };
 
@@ -374,11 +347,11 @@ async function pollDetection() {
   try {
     const s = await jsonFetch("/api/detection/status");
     detectionRunning = !!s.running;
-    detState.textContent = s.running ? `running (pid ${s.pid})` : "stopped";
+    detState.textContent = s.running ? "running" : (s.error ? "stopped: " + s.error : "stopped");
     detState.className = s.running ? "running" : "stopped";
+    showPrediction(s.prediction && { ...s.prediction, modelTime: s.model_time });
     btnDetStart.disabled = s.running || trainingRunning;
     btnDetStop.disabled = !s.running;
-    btnCameraToggle.disabled = s.running;
     detLog.textContent = (s.tail || []).join("\n");
     detLog.scrollTop = detLog.scrollHeight;
     updateModeHint();
@@ -450,13 +423,7 @@ async function pollCamera() {
     const s = await jsonFetch("/api/camera/status");
     if (s.open !== cameraOpen) {
       cameraOpen = s.open;
-      if (s.open) {
-        showStream(true);
-        btnCameraToggle.textContent = "Close camera";
-      } else {
-        showStream(false);
-        btnCameraToggle.textContent = "Open camera";
-      }
+      showStream(s.open);  // also reconnects the preview after a camera hiccup
       updateCaptureButton();
       updateModeHint();
     }
@@ -465,14 +432,31 @@ async function pollCamera() {
 
 function updateModeHint() {
   if (trainingRunning) {
-    modeHint.textContent = "Training in progress. Capture and detection are blocked.";
+    modeHint.textContent = "Training in progress. Detection is paused; you can still look through the camera.";
+  } else if (!cameraOpen) {
+    modeHint.textContent = "Waiting for the camera…";
   } else if (detectionRunning) {
-    modeHint.textContent = "Detection has the camera. Stop it to capture new samples.";
-  } else if (cameraOpen) {
-    modeHint.textContent = "Capture mode active. Open a label below and hit space.";
+    modeHint.textContent = "Detection is running. You can take photos at the same time: open a label and hit space.";
   } else {
-    modeHint.textContent = "Open the camera to capture samples, or start detection.";
+    modeHint.textContent = "Open a label and hit space to take photos, or start detection.";
   }
+}
+
+function fmtModelTime(t) {
+  return new Date(t * 1000).toLocaleString(undefined, {
+    day: "numeric", month: "short", hour: "2-digit", minute: "2-digit",
+  });
+}
+
+// What the model sees right now, shown on top of the camera preview. This is
+// always the model from the last training: new photos only count after the next one.
+const predictionEl = $("prediction");
+function showPrediction(p) {
+  if (!p) { predictionEl.hidden = true; return; }
+  predictionEl.hidden = false;
+  const when = p.modelTime ? fmtModelTime(p.modelTime) : "";
+  predictionEl.textContent = `Model${when ? " of " + when : ""}: ${p.label} · ${Math.round(p.confidence * 100)}%`;
+  predictionEl.classList.toggle("unsure", p.confidence <= 0.5);
 }
 
 function fmtBytes(n) {
@@ -597,5 +581,6 @@ setInterval(() => {
   pollDetection();
   pollTraining();  // always: another browser may have started training
 }, 2000);
+setInterval(pollCamera, 3000);
 setInterval(refreshSamples, 5000);
 setInterval(refreshAudio, 10000);

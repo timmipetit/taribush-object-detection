@@ -7,11 +7,14 @@ in-tree web UI + `train.py` (new workflow).
 
 ## Layout
 
-- `detect_objects.py` — the long-running detector. Loads a `.tflite` model and
+- `detector.py` — the model and game logic. Loads a `.tflite` model and
   `labels.txt` from `data/usb/` (written by training), falling back to a USB
-  stick (`/media/...` on the Pi) and plays `<label>.mp3` when a label is seen for 3 seconds.
-- `app.py` — Flask web UI (port 5000). Captures training samples from the
-  browser, manages the detection subprocess, and triggers training.
+  stick (`/media/...` on the Pi), and plays `<label>.mp3` when a label is seen
+  for 3 seconds.
+- `app.py` — Flask web UI (port 5000). Owns the webcam, runs detection in a
+  thread, captures training samples, and triggers training.
+- `detect_objects.py` — standalone detector for debugging without the web UI
+  (don't run it next to `app.py`: only one process can open the camera).
 - `train.py` — fine-tunes a Dense head on top of frozen MobileNetV2 features
   and exports `model.tflite` + `labels.txt` in Teachable Machine format.
 
@@ -46,7 +49,7 @@ journalctl -u taribush.service -f
 After step 5 the web UI is at `http://<pi>:5000` and `detect_objects.py` is
 auto-started (looks at `data/usb/model.tflite`, falls back gracefully if the
 model isn't there yet). Capture samples + train via the web UI and detection
-picks up the new model on the next "Start detection" click.
+restarts with the new model by itself when training finishes.
 
 **If your user is not `pi` or UID is not 1000**, edit
 `systemd/taribush.service` first: change `User=`, the two `/home/pi/...`
@@ -68,14 +71,14 @@ Run scripts with `uv run`, e.g. `uv run app.py` or `uv run detect_objects.py`.
    `uv run app.py`. Open `http://<host>:5000` from any browser on the
    network — the webcam is read server-side, so the browser just displays an
    MJPEG stream.
-2. Click **Open camera** in the Capture panel. The server grabs the device
-   webcam via OpenCV and starts streaming frames.
+2. The camera preview is always on (the app owns the webcam), and shows what
+   the model currently sees. Photos can be taken while detection is running.
 3. Type a new label (e.g. `empty`, `person`) and capture ≥15 frames per class
    (space = capture). Repeat for each class.
-4. Click **Train model**. The UI stops detection, runs `train.py`, and writes
-   `data/usb/model.tflite` + `data/usb/labels.txt`. Use the **Audio** panel to
-   upload matching `<label>.mp3` files.
-5. Click **Start detection**.
+4. Click **Train model**. Detection pauses, `train.py` writes
+   `data/usb/model.tflite` + `data/usb/labels.txt`, and detection restarts with
+   the new model (also after a failed run, then with the old model). Use the
+   **Audio** panel to upload matching `<label>.mp3` files.
 
 `detect_objects.py` looks for a `.tflite` model in this order:
 
@@ -104,7 +107,7 @@ sudo systemctl restart taribush.service`. Then start detection via the UI.
 
 If an old `object-detection.service` is still present on a previous install,
 disable it: `sudo systemctl disable --now object-detection.service` — both
-units would fight over `/dev/video0`.
+units would fight over the camera.
 
 ## Resilience (SD card + hangs)
 
@@ -144,15 +147,15 @@ This does NOT catch a hung Flask app — it catches kernel hangs. For app-level
 hangs, `Restart=on-failure` in the unit handles crashes; if the app gets
 wedged but doesn't crash, the only signal is the unreachable web UI.
 
-## Why the web UI manages the detection process
+## One process owns the camera
 
-The device's webcam can only be held by one process at a time. Both `app.py`
-(for the capture stream) and `detect_objects.py` (for inference) want to open
-`/dev/video0` via OpenCV. To avoid contention, `app.py` owns
-`detect_objects.py` as a subprocess and releases its own camera handle before
-starting the child. Training also stops detection first to free RAM.
-
-The browser just renders the MJPEG stream that `app.py` serves at `/api/stream.mjpg`.
+The webcam can only be held by one process at a time, so `app.py` keeps it
+open for its whole lifetime. A camera thread keeps the latest frame (and
+reopens the camera after a USB hiccup); the MJPEG preview at
+`/api/stream.mjpg`, the capture endpoint and the detection thread all read
+from it. That is why photos can be taken while detection runs. Training runs
+as a separate `train.py` process; detection pauses meanwhile and restarts with
+the new model afterwards.
 The camera is found automatically via `/dev/v4l/by-id/` (so it survives a USB
 reconnect that renumbers it); set `CAMERA=<index or path>` to override.
 

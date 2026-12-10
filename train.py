@@ -328,7 +328,7 @@ def train(args, status: Status) -> int:
     status.update(
         state="done",
         step="Done",
-        message="The new model is ready. Start detection to use it.",
+        message="The new model is ready.",
         progress=1.0,
         duration=fmt_duration(time.time() - status.data["started"]),
         accuracy=overall,

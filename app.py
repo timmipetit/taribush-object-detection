@@ -1,11 +1,9 @@
-"""Flask web app: capture training samples, manage detection, trigger training.
+"""Flask web app: capture training samples, run detection, trigger training.
 
-The webcam is owned by THIS process (cv2.VideoCapture). A background thread
-keeps the latest JPEG frame, which is served as an MJPEG stream to the browser
-and also used by the sample-capture endpoint. Because /dev/video0 can only be
-held by one process, the Flask app must release the camera before
-detect_objects.py starts, and reclaim it afterwards if the user wants to
-capture again.
+This process owns the webcam for its whole lifetime (only one process can open
+it). A camera thread keeps the latest frame; the MJPEG preview, the
+sample-capture endpoint and the detection thread all read from it, so photos
+can be taken while the game is running.
 """
 
 import base64
@@ -27,6 +25,7 @@ import cv2
 from flask import Flask, Response, jsonify, render_template, request, send_from_directory
 
 from camera_source import camera_source
+from detector import Detector, Game, ModelNotFound, ts
 
 ROOT = Path(__file__).parent.resolve()
 DATA_DIR = ROOT / "data"
@@ -46,78 +45,208 @@ app.config["MAX_CONTENT_LENGTH"] = 500 * 1024 * 1024  # 500 MB cap for uploads
 
 
 class Camera:
-    """Owns the webcam handle. Background thread keeps the latest JPEG frame."""
+    """Owns the webcam for the lifetime of the app.
+
+    A background thread keeps the latest frame (raw for detection, JPEG for the
+    preview/capture) and reopens the camera when it disappears, e.g. after a
+    USB hiccup or when it is plugged in later.
+    """
+
+    REOPEN_AFTER_FAILS = 20  # consecutive failed reads (~1 s) before reopening
 
     def __init__(self):
         self.index: int | str | None = None
-        self._cap: cv2.VideoCapture | None = None
         self._lock = threading.Lock()
+        self._frame = None
+        self._seq = 0
         self._last_jpeg: bytes | None = None
-        self._thread: threading.Thread | None = None
-        self._stop = threading.Event()
+        self._open = False
         self._error: str | None = None
+        self._stop = threading.Event()
+        self._thread: threading.Thread | None = None
+
+    def start(self) -> None:
+        if self._thread is None:
+            self._thread = threading.Thread(target=self._loop, daemon=True, name="camera")
+            self._thread.start()
+
+    def close(self) -> None:
+        self._stop.set()
+        if self._thread:
+            self._thread.join(timeout=3)
 
     def is_open(self) -> bool:
         with self._lock:
-            return self._cap is not None
+            return self._open
 
     def status(self) -> dict:
         with self._lock:
             return {
-                "open": self._cap is not None,
+                "open": self._open,
                 "has_frame": self._last_jpeg is not None,
                 "error": self._error,
                 "index": self.index,
             }
 
-    def open(self) -> None:
-        with self._lock:
-            if self._cap is not None:
-                return
-            self.index = camera_source()
-            cap = cv2.VideoCapture(self.index)
-            if not cap.isOpened():
-                cap.release()
-                self._error = f"could not open camera {self.index}"
-                raise RuntimeError(self._error)
-            self._cap = cap
-            self._error = None
-            self._last_jpeg = None
-            self._stop.clear()
-            self._thread = threading.Thread(target=self._loop, daemon=True)
-            self._thread.start()
-
-    def close(self) -> None:
-        with self._lock:
-            self._stop.set()
-            thread = self._thread
-            self._thread = None
-        if thread:
-            thread.join(timeout=2)
-        with self._lock:
-            if self._cap is not None:
-                self._cap.release()
-                self._cap = None
-            self._last_jpeg = None
-
-    def _loop(self) -> None:
-        while not self._stop.is_set():
-            with self._lock:
-                cap = self._cap
-            if cap is None:
-                return
-            ret, frame = cap.read()
-            if not ret:
-                time.sleep(0.05)
-                continue
-            ok, buf = cv2.imencode(".jpg", frame, [int(cv2.IMWRITE_JPEG_QUALITY), 85])
-            if ok:
-                with self._lock:
-                    self._last_jpeg = buf.tobytes()
-
     def get_jpeg(self) -> bytes | None:
         with self._lock:
             return self._last_jpeg
+
+    def get_frame(self):
+        """(seq, frame) of the latest raw BGR frame; seq increases per new frame."""
+        with self._lock:
+            return self._seq, self._frame
+
+    def _set_closed(self, error: str | None) -> None:
+        with self._lock:
+            self._open = False
+            self._error = error
+            self._frame = None
+            self._last_jpeg = None
+
+    def _loop(self) -> None:
+        cap = None
+        fails = 0
+        while not self._stop.is_set():
+            if cap is None:
+                src = camera_source()
+                self.index = src
+                cap = cv2.VideoCapture(src)
+                if not cap.isOpened():
+                    cap.release()
+                    cap = None
+                    self._set_closed(f"camera {src} not available")
+                    self._stop.wait(2)
+                    continue
+                print(f"[{ts()}] Camera opened: {src}", flush=True)
+                with self._lock:
+                    self._open = True
+                    self._error = None
+                fails = 0
+            ok, frame = cap.read()
+            if not ok:
+                fails += 1
+                if fails >= self.REOPEN_AFTER_FAILS:
+                    print(f"[{ts()}] Camera stopped delivering frames, reopening", flush=True)
+                    cap.release()
+                    cap = None
+                    self._set_closed("camera stopped delivering frames")
+                else:
+                    time.sleep(0.05)
+                continue
+            fails = 0
+            ok, buf = cv2.imencode(".jpg", frame, [int(cv2.IMWRITE_JPEG_QUALITY), 85])
+            with self._lock:
+                self._frame = frame
+                self._seq += 1
+                if ok:
+                    self._last_jpeg = buf.tobytes()
+        if cap is not None:
+            cap.release()
+        self._set_closed("closed")
+
+
+class DetectionRunner:
+    """Runs the game in a thread, on frames from the shared Camera."""
+
+    MAX_FPS = 10  # plenty for a 3-second rule; leaves CPU for the web UI
+
+    def __init__(self, cam: "Camera", log_path: Path):
+        self.camera = cam
+        self.log_path = log_path
+        self.tail: deque[str] = deque(maxlen=200)
+        self._lock = threading.Lock()
+        self._thread: threading.Thread | None = None
+        self._stop = threading.Event()
+        self._error: str | None = None
+        self._prediction: dict | None = None
+        self.model_mtime: float | None = None  # model in use by the running detector
+
+    def log(self, msg: str) -> None:
+        print(msg, flush=True)
+        self.tail.append(msg)
+        try:
+            with self.log_path.open("a") as f:
+                f.write(msg + "\n")
+        except OSError:
+            pass
+
+    def is_running(self) -> bool:
+        with self._lock:
+            return self._thread is not None and self._thread.is_alive()
+
+    def start(self) -> dict:
+        with self._lock:
+            if self._thread is not None and self._thread.is_alive():
+                return {"ok": False, "error": "detection already running"}
+            self.tail.clear()
+            self._error = None
+            self._prediction = None
+            self.log_path.parent.mkdir(parents=True, exist_ok=True)
+            self.log_path.write_text("")
+            try:
+                detector = Detector(log=self.log)  # (re)loads the latest model
+            except ModelNotFound as e:
+                self._error = str(e)
+                self.log(str(e))
+                return {"ok": False, "error": str(e)}
+            self.model_mtime = detector.model_mtime
+            self._stop.clear()
+            self._thread = threading.Thread(
+                target=self._run, args=(detector,), daemon=True, name="detection")
+            self._thread.start()
+        return {"ok": True}
+
+    def stop(self) -> dict:
+        with self._lock:
+            thread = self._thread
+        if thread is None or not thread.is_alive():
+            return {"ok": True, "note": "not running"}
+        self._stop.set()
+        thread.join(timeout=5)
+        return {"ok": True}
+
+    def _run(self, detector: Detector) -> None:
+        game = Game(detector.scenes, log=self.log)
+        last_seq = -1
+        waiting_logged = False
+        self.log("Looking...")
+        try:
+            while not self._stop.is_set():
+                t0 = time.time()
+                seq, frame = self.camera.get_frame()
+                if frame is None or seq == last_seq:
+                    if frame is None and not waiting_logged:
+                        self.log(f"[{ts()}] Waiting for the camera...")
+                        waiting_logged = True
+                    if frame is None:
+                        game.step(None, 0)  # nothing visible: let audio time out
+                        self._prediction = None
+                    time.sleep(0.05)
+                    continue
+                waiting_logged = False
+                last_seq = seq
+                label, conf = detector.classify(frame)
+                self._prediction = {"label": label, "confidence": round(conf, 3), "at": time.time()}
+                game.step(label, conf)
+                time.sleep(max(0.0, 1.0 / self.MAX_FPS - (time.time() - t0)))
+        except Exception as e:  # noqa: BLE001 - keep the app alive, show what broke
+            self._error = f"detection crashed: {e}"
+            self.log(self._error)
+        finally:
+            game.stop()
+            self._prediction = None
+            self.log(f"[{ts()}] Detection stopped")
+
+    def status(self) -> dict:
+        running = self.is_running()
+        return {
+            "running": running,
+            "error": self._error,
+            "prediction": self._prediction if running else None,
+            "model_time": self.model_mtime if running else None,
+            "tail": list(self.tail)[-30:],
+        }
 
 
 class ProcessManager:
@@ -135,7 +264,7 @@ class ProcessManager:
         with self._lock:
             return self.proc is not None and self.proc.poll() is None
 
-    def start(self, argv: list[str], cwd: Path) -> dict:
+    def start(self, argv: list[str], cwd: Path, on_exit=None) -> dict:
         with self._lock:
             if self.proc is not None and self.proc.poll() is None:
                 return {"ok": False, "error": f"{self.name} already running", "pid": self.proc.pid}
@@ -151,19 +280,19 @@ class ProcessManager:
                 text=True,
                 bufsize=1,
                 env=env,
-                # Own process group, so stop() also kills grandchildren
-                # (e.g. the looping mpv started by detect_objects.py).
+                # Own process group, so stop() also kills anything the child
+                # started.
                 start_new_session=True,
             )
             pid = self.proc.pid
             proc_ref = self.proc
         self._reader = threading.Thread(
-            target=self._pump, args=(proc_ref, log_fh), daemon=True
+            target=self._pump, args=(proc_ref, log_fh, on_exit), daemon=True
         )
         self._reader.start()
         return {"ok": True, "pid": pid}
 
-    def _pump(self, proc: subprocess.Popen, log_fh) -> None:
+    def _pump(self, proc: subprocess.Popen, log_fh, on_exit=None) -> None:
         try:
             assert proc.stdout is not None
             for line in proc.stdout:
@@ -172,6 +301,8 @@ class ProcessManager:
                 log_fh.flush()
         finally:
             log_fh.close()
+        if on_exit is not None:
+            on_exit(proc.wait())
 
     def stop(self, timeout: float = 5.0) -> dict:
         with self._lock:
@@ -209,7 +340,7 @@ class ProcessManager:
 
 
 camera = Camera()
-detection = ProcessManager("detection", DETECTION_LOG)
+detection = DetectionRunner(camera, DETECTION_LOG)
 training = ProcessManager("training", TRAINING_LOG)
 
 
@@ -244,19 +375,14 @@ def camera_status():
 
 @app.route("/api/camera/open", methods=["POST"])
 def camera_open():
-    if detection.is_running():
-        return jsonify({"ok": False, "error": "detection is running — stop it first"}), 409
-    try:
-        camera.open()
-    except RuntimeError as e:
-        return jsonify({"ok": False, "error": str(e)}), 500
-    return jsonify({"ok": True, **camera.status()})
+    # The camera is always on; kept for API compatibility.
+    return jsonify({"ok": camera.is_open(), **camera.status()})
 
 
 @app.route("/api/camera/close", methods=["POST"])
 def camera_close():
-    camera.close()
-    return jsonify({"ok": True})
+    # The camera stays on (detection needs it); kept for API compatibility.
+    return jsonify({"ok": True, "note": "camera is always on"})
 
 
 @app.route("/api/stream.mjpg")
@@ -279,7 +405,16 @@ def stream():
 @app.route("/api/samples", methods=["GET"])
 def list_samples():
     counts = {d.name: sum(1 for _ in d.glob("*.jpg")) for d in _label_dirs()}
-    return jsonify({"labels": counts})
+    # Photos added after the model in use was trained: they only count after
+    # the next training.
+    model_time = detection.model_mtime
+    if model_time is None:
+        model_file = OUTPUT_DIR / "model.tflite"
+        model_time = model_file.stat().st_mtime if model_file.exists() else None
+    new = None
+    if model_time is not None:
+        new = sum(1 for d in _label_dirs() for f in d.glob("*.jpg") if f.stat().st_mtime > model_time)
+    return jsonify({"labels": counts, "new_since_model": new, "model_time": model_time})
 
 
 @app.route("/api/samples", methods=["POST"])
@@ -534,8 +669,7 @@ def detection_status():
 def detection_start():
     if training.is_running():
         return jsonify({"ok": False, "error": "training is running"}), 409
-    camera.close()  # release the camera so the child can grab it
-    result = detection.start([sys.executable, "detect_objects.py"], cwd=ROOT)
+    result = detection.start()
     return jsonify(result), (200 if result.get("ok") else 409)
 
 
@@ -548,8 +682,8 @@ def detection_stop():
 def train_start():
     if training.is_running():
         return jsonify({"ok": False, "error": "training already running"}), 409
-    detection.stop()
-    camera.close()  # free RAM; not strictly required for the camera
+    was_detecting = detection.is_running()
+    detection.stop()  # training needs the CPU; the camera stays on for previews
 
     if not _label_dirs():
         return jsonify({"ok": False, "error": "no training samples yet"}), 400
@@ -566,7 +700,14 @@ def train_start():
         "--output", str(OUTPUT_DIR),
         "--status", str(TRAIN_STATUS),
     ]
-    result = training.start(argv, cwd=ROOT)
+    def after_training(returncode: int) -> None:
+        # Restart the game so it picks up the new model. Also after a failed
+        # run (then with the old model): better than leaving it silent.
+        if was_detecting and not _shutting_down:
+            print(f"Training finished (code {returncode}); restarting detection", flush=True)
+            detection.start()
+
+    result = training.start(argv, cwd=ROOT, on_exit=after_training)
     return jsonify(result), (200 if result.get("ok") else 409)
 
 
@@ -584,7 +725,12 @@ def train_status():
     return jsonify(st)
 
 
+_shutting_down = False
+
+
 def _cleanup(*_):
+    global _shutting_down
+    _shutting_down = True
     detection.stop()
     training.stop()
     camera.close()
@@ -595,9 +741,9 @@ def _maybe_autostart_detection() -> None:
     """If AUTO_START_DETECTION=1, spawn detect_objects.py at boot (used by systemd)."""
     if os.environ.get("AUTO_START_DETECTION", "0") not in ("1", "true", "yes"):
         return
-    result = detection.start([sys.executable, "detect_objects.py"], cwd=ROOT)
+    result = detection.start()
     if result.get("ok"):
-        print(f"Auto-started detection (pid {result.get('pid')})", flush=True)
+        print("Auto-started detection", flush=True)
     else:
         print(f"Auto-start failed: {result.get('error')}", flush=True)
 
@@ -606,6 +752,7 @@ if __name__ == "__main__":
     _ensure_dirs()
     signal.signal(signal.SIGINT, _cleanup)
     signal.signal(signal.SIGTERM, _cleanup)
+    camera.start()
     _maybe_autostart_detection()
     host = os.environ.get("HOST", "0.0.0.0")
     port = int(os.environ.get("PORT", "5000"))

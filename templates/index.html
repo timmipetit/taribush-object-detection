@@ -26,12 +26,12 @@
     <div class="capture-grid">
       <div class="capture-main">
         <div class="stream-wrap">
-          <img id="stream" alt="webcam stream (closed)">
-          <div id="stream-placeholder">Camera off</div>
+          <img id="stream" alt="live camera">
+          <div id="stream-placeholder">Waiting for the camera…</div>
+          <div id="prediction" hidden></div>
         </div>
         <div class="capture-bar">
-          <button id="btn-camera-toggle" class="secondary">Open camera</button>
-          <button id="btn-capture" disabled>Capture (space)</button>
+          <button id="btn-capture" disabled>Capture (or press the space button)</button>
         </div>
         <p id="capture-target" class="hint"></p>
       </div>
@@ -79,8 +79,9 @@
     <h2>Train</h2>
     <div class="row">
       <button id="btn-train">Train model</button>
-      <span id="train-state" class="hint">Teach the model your labels. Takes about 10–20 minutes; detection pauses meanwhile.</span>
+      <span id="train-state" class="hint">Teach the model your labels. Takes about 10–20 minutes; detection pauses meanwhile and restarts with the new model.</span>
     </div>
+    <p id="new-photos" class="hint" hidden></p>
     <div id="train-card" hidden>
       <div class="train-step"><strong id="train-step"></strong><span id="train-percent"></span></div>
       <div class="train-bar"><div id="train-bar-fill"></div></div>

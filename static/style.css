@@ -358,3 +358,16 @@ button.danger { background: white; color: var(--danger); border-color: var(--dan
 #train-details { margin-top: 0.75rem; }
 #train-details summary { cursor: pointer; color: var(--muted); font-size: 0.9rem; }
 
+
+#prediction {
+  position: absolute;
+  top: 0.6rem;
+  left: 0.6rem;
+  padding: 0.25rem 0.6rem;
+  border-radius: 6px;
+  background: rgba(0, 0, 0, 0.6);
+  color: white;
+  font-size: 0.9rem;
+  font-variant-numeric: tabular-nums;
+}
+#prediction.unsure { color: #bbb; }

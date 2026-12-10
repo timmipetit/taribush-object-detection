@@ -171,9 +171,10 @@ def stop_audio(proc):
 class Game:
     """Plays a scene's mp3 once it's been seen for a while; stops when it's gone."""
 
-    def __init__(self, scenes: dict[str, str], log=print):
+    def __init__(self, scenes: dict[str, str], log=print, on_event=None):
         self.scenes = scenes
         self.log = log
+        self.on_event = on_event or (lambda text: None)  # plain-language events for the UI
         self.detection_start = None   # (scene_name, timestamp) for the scene we're tracking
         self.last_active = time.time()  # last time any known scene was detected
         self.audio_proc = None
@@ -199,15 +200,19 @@ class Game:
                     self.log(f"[{ts()}] Detected {scene} for {DETECTION_TIME_THRESHOLD}s, playing {self.scenes[scene]}")
                     try:
                         self.audio_proc = play_audio(self.scenes[scene])
+                        self.on_event(f'Sees "{scene}", playing its sound')
                     except OSError as e:  # e.g. mpv not installed: keep detecting, just silently
                         self.log(f"[{ts()}] Could not play audio: {e}")
+                        self.on_event(f'Sees "{scene}", but its sound could not be played')
                 else:
                     self.log(f"[{ts()}] Detected {scene} for {DETECTION_TIME_THRESHOLD}s (no audio)")
+                    self.on_event(f'Sees "{scene}" (no sound for this label)')
                 self.current_scene = scene
 
         # Stop audio if no known scene detected for LOSS_TIME_THRESHOLD
         if self.current_scene and now - self.last_active > LOSS_TIME_THRESHOLD:
             self.log(f"[{ts()}] Lost sight of {self.current_scene} for {LOSS_TIME_THRESHOLD}s, stopping audio")
+            self.on_event(f'"{self.current_scene}" out of view, sound stopped')
             self.stop()
 
     def stop(self) -> None:

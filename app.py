@@ -161,6 +161,12 @@ class DetectionRunner:
         self._error: str | None = None
         self._prediction: dict | None = None
         self.model_mtime: float | None = None  # model in use by the running detector
+        self._state = "stopped"  # running | waiting_camera | stopped | no_model | error
+        # Plain-language history for the UI; kept across restarts.
+        self.events: deque[dict] = deque(maxlen=8)
+
+    def event(self, text: str) -> None:
+        self.events.append({"time": datetime.now().strftime("%H:%M"), "text": text})
 
     def log(self, msg: str) -> None:
         print(msg, flush=True)
@@ -188,7 +194,9 @@ class DetectionRunner:
                 detector = Detector(log=self.log)  # (re)loads the latest model
             except ModelNotFound as e:
                 self._error = str(e)
+                self._state = "no_model"
                 self.log(str(e))
+                self.event("Could not start: there is no trained model yet")
                 return {"ok": False, "error": str(e)}
             self.model_mtime = detector.model_mtime
             self._stop.clear()
@@ -207,9 +215,11 @@ class DetectionRunner:
         return {"ok": True}
 
     def _run(self, detector: Detector) -> None:
-        game = Game(detector.scenes, log=self.log)
+        game = Game(detector.scenes, log=self.log, on_event=self.event)
         last_seq = -1
         waiting_logged = False
+        self._state = "running"
+        self.event("Game started")
         self.log("Looking...")
         try:
             while not self._stop.is_set():
@@ -218,12 +228,17 @@ class DetectionRunner:
                 if frame is None or seq == last_seq:
                     if frame is None and not waiting_logged:
                         self.log(f"[{ts()}] Waiting for the camera...")
+                        self.event("Waiting for the camera")
+                        self._state = "waiting_camera"
                         waiting_logged = True
                     if frame is None:
                         game.step(None, 0)  # nothing visible: let audio time out
                         self._prediction = None
                     time.sleep(0.05)
                     continue
+                if waiting_logged:
+                    self.event("Camera connected")
+                    self._state = "running"
                 waiting_logged = False
                 last_seq = seq
                 label, conf = detector.classify(frame)
@@ -233,9 +248,14 @@ class DetectionRunner:
         except Exception as e:  # noqa: BLE001 - keep the app alive, show what broke
             self._error = f"detection crashed: {e}"
             self.log(self._error)
+            self._state = "error"
+            self.event("Something went wrong and the game stopped (see technical details)")
         finally:
             game.stop()
             self._prediction = None
+            if self._state != "error":
+                self._state = "stopped"
+                self.event("Game stopped")
             self.log(f"[{ts()}] Detection stopped")
 
     def status(self) -> dict:
@@ -243,6 +263,8 @@ class DetectionRunner:
         return {
             "running": running,
             "error": self._error,
+            "state": self._state if (running or self._state in ("no_model", "error")) else "stopped",
+            "events": list(self.events),
             "prediction": self._prediction if running else None,
             "model_time": self.model_mtime if running else None,
             "tail": list(self.tail)[-30:],
@@ -683,6 +705,8 @@ def train_start():
     if training.is_running():
         return jsonify({"ok": False, "error": "training already running"}), 409
     was_detecting = detection.is_running()
+    if was_detecting:
+        detection.event("Paused for training")
     detection.stop()  # training needs the CPU; the camera stays on for previews
 
     if not _label_dirs():
@@ -705,6 +729,8 @@ def train_start():
         # run (then with the old model): better than leaving it silent.
         if was_detecting and not _shutting_down:
             print(f"Training finished (code {returncode}); restarting detection", flush=True)
+            detection.event("Training finished, restarting with the new model" if returncode == 0
+                            else "Training failed, restarting with the previous model")
             detection.start()
 
     result = training.start(argv, cwd=ROOT, on_exit=after_training)

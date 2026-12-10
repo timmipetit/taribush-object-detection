@@ -347,8 +347,28 @@ async function pollDetection() {
   try {
     const s = await jsonFetch("/api/detection/status");
     detectionRunning = !!s.running;
-    detState.textContent = s.running ? "running" : (s.error ? "stopped: " + s.error : "stopped");
-    detState.className = s.running ? "running" : "stopped";
+    const state = s.state || (s.running ? "running" : "stopped");
+    detState.textContent = {
+      running: "The game is running",
+      waiting_camera: "Waiting for the camera…",
+      stopped: "The game is stopped",
+      no_model: "No model yet: take photos and train first",
+      error: "Something went wrong",
+    }[state] || state;
+    $("det-dot").className = "dot " + state;
+    const now = $("det-now");
+    now.textContent = state === "waiting_camera" ? "Check that the camera is plugged in. It starts by itself once connected."
+      : state === "error" ? "Try Start detection again; details are in the technical log below."
+      : "";
+    now.hidden = !now.textContent;
+    const ev = $("det-events");
+    ev.innerHTML = "";
+    for (const e of [...(s.events || [])].reverse()) {
+      const li = document.createElement("li");
+      li.innerHTML = `<span class="time">${e.time}</span>`;
+      li.append(document.createTextNode(e.text));
+      ev.appendChild(li);
+    }
     showPrediction(s.prediction && { ...s.prediction, modelTime: s.model_time });
     btnDetStart.disabled = s.running || trainingRunning;
     btnDetStop.disabled = !s.running;

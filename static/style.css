@@ -100,8 +100,6 @@ button.secondary { background: white; color: var(--accent); }
   word-break: break-word;
 }
 
-#detection-state.running { color: #34c759; }
-#detection-state.stopped { color: var(--muted); }
 
 #audio-list {
   display: flex;
@@ -371,3 +369,17 @@ button.danger { background: white; color: var(--danger); border-color: var(--dan
   font-variant-numeric: tabular-nums;
 }
 #prediction.unsure { color: #bbb; }
+
+/* === Detection status === */
+.det-head { align-items: center; }
+.det-status { display: inline-flex; align-items: center; gap: 0.5rem; margin-right: auto; }
+.dot { width: 10px; height: 10px; border-radius: 50%; background: #c7c7cc; flex: none; }
+.dot.running { background: #34c759; box-shadow: 0 0 0 3px rgba(52, 199, 89, 0.2); }
+.dot.waiting_camera { background: #ff9f0a; }
+.dot.no_model, .dot.error { background: var(--danger); }
+#det-now { margin: 0.5rem 0 0; }
+#det-events { list-style: none; margin: 0.5rem 0 0; padding: 0; font-size: 0.9rem; color: var(--muted); }
+#det-events li { padding: 0.1rem 0; }
+#det-events .time { display: inline-block; width: 3.2rem; font-variant-numeric: tabular-nums; }
+#det-details { margin-top: 0.5rem; }
+#det-details summary { cursor: pointer; color: var(--muted); font-size: 0.9rem; }

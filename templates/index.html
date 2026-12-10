@@ -13,12 +13,17 @@
 
   <section id="detection-panel">
     <h2>Detection</h2>
-    <div class="row">
-      <span>Status: <strong id="detection-state">unknown</strong></span>
+    <div class="row det-head">
+      <span class="det-status"><span id="det-dot" class="dot"></span><strong id="detection-state">…</strong></span>
       <button id="btn-detection-start">Start detection</button>
       <button id="btn-detection-stop">Stop detection</button>
     </div>
-    <pre id="detection-log" class="log"></pre>
+    <p id="det-now"></p>
+    <ul id="det-events"></ul>
+    <details id="det-details">
+      <summary>Technical details</summary>
+      <pre id="detection-log" class="log"></pre>
+    </details>
   </section>
 
   <section id="capture-panel">

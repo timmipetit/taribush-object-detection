@@ -79,9 +79,18 @@
     <h2>Train</h2>
     <div class="row">
       <button id="btn-train">Train model</button>
-      <span id="train-state">idle</span>
+      <span id="train-state" class="hint">Teach the model your labels. Takes about 10–20 minutes; detection pauses meanwhile.</span>
     </div>
-    <pre id="train-log" class="log"></pre>
+    <div id="train-card" hidden>
+      <div class="train-step"><strong id="train-step"></strong><span id="train-percent"></span></div>
+      <div class="train-bar"><div id="train-bar-fill"></div></div>
+      <p id="train-message"></p>
+      <div id="train-result"></div>
+    </div>
+    <details id="train-details">
+      <summary>Technical details</summary>
+      <pre id="train-log" class="log"></pre>
+    </details>
   </section>
 
   <dialog id="photo-viewer">

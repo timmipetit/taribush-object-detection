@@ -555,12 +555,16 @@ def train_start():
         return jsonify({"ok": False, "error": "no training samples yet"}), 400
 
     _ensure_dirs()
-    TRAIN_STATUS.write_text(json.dumps({"started": time.time(), "state": "running"}))
+    TRAIN_STATUS.write_text(json.dumps({
+        "started": time.time(), "state": "running",
+        "step": "Getting ready", "message": "Starting up…", "progress": 0.0,
+    }))
+    # No --log: ProcessManager already writes train.py's stdout to TRAINING_LOG.
     argv = [
         sys.executable, "train.py",
         "--input", str(TRAINING_DIR),
         "--output", str(OUTPUT_DIR),
-        "--log", str(TRAINING_LOG),
+        "--status", str(TRAIN_STATUS),
     ]
     result = training.start(argv, cwd=ROOT)
     return jsonify(result), (200 if result.get("ok") else 409)
@@ -568,7 +572,16 @@ def train_start():
 
 @app.route("/api/train/status", methods=["GET"])
 def train_status():
-    return jsonify(training.status())
+    st = training.status()
+    # Plain-language progress written by train.py (only meaningful once a run
+    # has been started by this app instance).
+    st["progress"] = None
+    if st["pid"] is not None:
+        try:
+            st["progress"] = json.loads(TRAIN_STATUS.read_text())
+        except (OSError, ValueError):
+            pass
+    return jsonify(st)
 
 
 def _cleanup(*_):

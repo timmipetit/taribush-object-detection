@@ -12,10 +12,14 @@ Augmentation (training only): horizontal flip, ±18° rotation, ±10% zoom,
 """
 
 import argparse
+import contextlib
+import io
+import json
 import logging
 import os
 import random
 import sys
+import time
 from pathlib import Path
 
 import numpy as np
@@ -24,10 +28,44 @@ from PIL import Image
 IMG_SIZE = 224
 
 
-def setup_logging(log_path: Path) -> None:
-    log_path.parent.mkdir(parents=True, exist_ok=True)
-    handlers = [logging.StreamHandler(sys.stdout), logging.FileHandler(log_path, mode="w")]
+def setup_logging(log_path: Path | None) -> None:
+    handlers: list[logging.Handler] = [logging.StreamHandler(sys.stdout)]
+    if log_path:
+        log_path.parent.mkdir(parents=True, exist_ok=True)
+        handlers.append(logging.FileHandler(log_path, mode="w"))
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s", handlers=handlers)
+
+
+class Status:
+    """Plain-language progress for the web UI, written as a small JSON file.
+
+    The technical details still go to the log; this is what a non-technical
+    user sees: what is happening, how far along, and a readable result.
+    """
+
+    def __init__(self, path: Path | None):
+        self.path = path
+        self.data: dict = {"state": "running", "started": time.time()}
+
+    def update(self, **kw) -> None:
+        self.data.update(kw)
+        self.data["updated"] = time.time()
+        if not self.path:
+            return
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = self.path.with_suffix(".tmp")
+        tmp.write_text(json.dumps(self.data))
+        os.replace(tmp, self.path)  # atomic: the web UI never reads half a file
+
+    def fail(self, message: str) -> None:
+        self.update(state="error", step="Training failed", message=message)
+
+
+def fmt_duration(seconds: float) -> str:
+    minutes = round(seconds / 60)
+    if minutes < 1:
+        return "< 1 min"
+    return f"{minutes} min"
 
 
 def load_image(path: Path) -> np.ndarray:
@@ -41,16 +79,23 @@ def load_image(path: Path) -> np.ndarray:
     return (arr / 127.5) - 1.0
 
 
+class DatasetError(Exception):
+    """A problem with the photos that the user can fix (message is user-facing)."""
+
+
 def discover_dataset(input_dir: Path) -> tuple[list[str], list[Path], list[int]]:
     labels = sorted(d.name for d in input_dir.iterdir() if d.is_dir() and not d.name.startswith("."))
     if len(labels) < 2:
-        raise SystemExit(f"Need at least 2 label directories under {input_dir}, found {labels}")
+        raise DatasetError(
+            f"You need at least 2 labels with photos to train (found {len(labels)}). "
+            "Create another label and capture some photos for it.")
     paths: list[Path] = []
     ys: list[int] = []
     for idx, label in enumerate(labels):
-        images = sorted((input_dir / label).glob("*.jpg"))
+        images = sorted(p for p in (input_dir / label).glob("*.jpg") if not p.name.startswith("."))
         if not images:
-            raise SystemExit(f"No .jpg files in {input_dir / label}")
+            raise DatasetError(
+                f'Label "{label}" has no photos yet. Capture some photos for it, or delete the label.')
         for p in images:
             paths.append(p)
             ys.append(idx)
@@ -87,10 +132,28 @@ def main() -> int:
                         help="EarlyStopping patience on val_loss")
     parser.add_argument("--no-augment", action="store_true",
                         help="Disable augmentation (faster, lower generalization)")
-    parser.add_argument("--log", type=Path, default=Path("data/training.log"))
+    parser.add_argument("--log", type=Path, default=None,
+                        help="Also write the log to this file (stdout always gets it)")
+    parser.add_argument("--status", type=Path, default=None,
+                        help="Write plain-language progress as JSON here (for the web UI)")
     args = parser.parse_args()
 
     setup_logging(args.log)
+    status = Status(args.status)
+    status.update(step="Getting ready", message="Starting up…", progress=0.0)
+    try:
+        return train(args, status)
+    except DatasetError as e:
+        logging.error("%s", e)
+        status.fail(str(e))
+        return 1
+    except Exception as e:  # noqa: BLE001 - anything else: show it, keep the traceback in the log
+        logging.exception("Training failed")
+        status.fail(f"Something went wrong: {e}. See the technical details below.")
+        return 1
+
+
+def train(args, status: Status) -> int:
     logging.info("Starting training")
     logging.info("Input:  %s", args.input.resolve())
     logging.info("Output: %s", args.output.resolve())
@@ -101,6 +164,7 @@ def main() -> int:
     except ImportError as e:
         logging.error("TensorFlow is required for training. Install with: uv sync --extra train")
         logging.error("Import error: %s", e)
+        status.fail("The training software is not installed on this device.")
         return 2
 
     logging.info("TensorFlow %s", tf.__version__)
@@ -114,17 +178,35 @@ def main() -> int:
     )
     logging.info("Train: %d samples — Val: %d samples", len(train_paths), len(val_paths))
 
+    counts = {name: ys.count(i) for i, name in enumerate(labels)}
+    status.update(labels=counts, photos=len(paths))
+
     logging.info("Loading and preprocessing images...")
-    X_train = np.stack([load_image(p) for p in train_paths], axis=0)
+    total = len(train_paths) + len(val_paths)
+    loaded = 0
+
+    def load_all(ps: list[Path]) -> np.ndarray:
+        nonlocal loaded
+        arrs = []
+        for p in ps:
+            arrs.append(load_image(p))
+            loaded += 1
+            if loaded % 25 == 0 or loaded == total:
+                status.update(step="Loading photos", message=f"Loading photos ({loaded} of {total})…",
+                              progress=0.05 * loaded / total)
+        return np.stack(arrs, axis=0)
+
+    X_train = load_all(train_paths)
     y_train = np.asarray(train_ys, dtype=np.int32)
     if val_paths:
-        X_val = np.stack([load_image(p) for p in val_paths], axis=0)
+        X_val = load_all(val_paths)
         y_val = np.asarray(val_ys, dtype=np.int32)
     else:
         X_val = y_val = None
     logging.info("Train tensor shape: %s", X_train.shape)
 
     logging.info("Building model (MobileNetV2 frozen + augmentation + dropout head)...")
+    status.update(step="Getting ready", message="Preparing the model…", progress=0.06)
     backbone = tf.keras.applications.MobileNetV2(
         input_shape=(IMG_SIZE, IMG_SIZE, 3),
         include_top=False,
@@ -163,6 +245,12 @@ def main() -> int:
     class LogCallback(tf.keras.callbacks.Callback):
         def on_epoch_end(self, epoch, logs=None):
             logs = logs or {}
+            done = epoch + 1
+            status.update(
+                step="Learning",
+                message=f"Round {done} of {args.epochs}",
+                progress=0.06 + 0.86 * done / args.epochs,
+            )
             msg = (f"  epoch {epoch + 1}/{args.epochs}"
                    f" - loss={logs.get('loss', 0.0):.4f}"
                    f" acc={logs.get('accuracy', 0.0):.4f}")
@@ -194,8 +282,12 @@ def main() -> int:
         callbacks=callbacks,
     )
 
+    status.update(step="Checking", message="Checking how well it works…", progress=0.93)
+    per_label: dict[str, dict] = {}
+    overall = None
     if val_data is not None:
         loss, acc = train_model.evaluate(X_val, y_val, verbose=0)
+        overall = float(acc)
         logging.info("Best val_loss=%.4f val_acc=%.4f", loss, acc)
         # Per-class accuracy on the val set — quick sanity check.
         preds = train_model.predict(X_val, batch_size=args.batch_size, verbose=0).argmax(axis=1)
@@ -204,6 +296,7 @@ def main() -> int:
             if mask.any():
                 cls_acc = (preds[mask] == cls_idx).mean()
                 logging.info("  val acc[%s] = %.3f (n=%d)", name, cls_acc, int(mask.sum()))
+                per_label[name] = {"correct": int((preds[mask] == cls_idx).sum()), "tested": int(mask.sum())}
 
     # Build the inference graph WITHOUT augmentation layers so the exported
     # .tflite is lean and predictable.
@@ -217,9 +310,12 @@ def main() -> int:
     labels_path = args.output / "labels.txt"
 
     logging.info("Converting to TFLite...")
+    status.update(step="Saving", message="Saving the new model…", progress=0.96)
     converter = tf.lite.TFLiteConverter.from_keras_model(inference_model)
     converter.optimizations = [tf.lite.Optimize.DEFAULT]
-    tflite_bytes = converter.convert()
+    # The converter prints every tensor signature to stdout; keep that out of the log.
+    with contextlib.redirect_stdout(io.StringIO()):
+        tflite_bytes = converter.convert()
     model_path.write_bytes(tflite_bytes)
     logging.info("Wrote %s (%d bytes)", model_path, len(tflite_bytes))
 
@@ -229,6 +325,15 @@ def main() -> int:
     logging.info("Wrote %s", labels_path)
 
     logging.info("Training complete.")
+    status.update(
+        state="done",
+        step="Done",
+        message="The new model is ready. Start detection to use it.",
+        progress=1.0,
+        duration=fmt_duration(time.time() - status.data["started"]),
+        accuracy=overall,
+        per_label=per_label,
+    )
     return 0
 
 

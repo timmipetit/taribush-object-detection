@@ -387,25 +387,61 @@ async function pollDetection() {
   }
 }
 
+const trainCard = $("train-card");
+const trainIntro = trainState.textContent;
+
+function renderTrainResult(pr) {
+  const box = $("train-result");
+  box.innerHTML = "";
+  if (pr.state !== "done") return;
+  const lines = [];
+  if (pr.accuracy !== null && pr.accuracy !== undefined) {
+    const tested = Object.values(pr.per_label || {}).reduce((a, r) => a + r.tested, 0);
+    const correct = Object.values(pr.per_label || {}).reduce((a, r) => a + r.correct, 0);
+    lines.push(`<p>Test: it recognised <strong>${correct} of ${tested}</strong> photos it had not seen during training (${Math.round(pr.accuracy * 100)}%).</p>`);
+  }
+  const rows = Object.entries(pr.labels || {}).map(([name, n]) => {
+    const r = (pr.per_label || {})[name];
+    const score = r ? `${r.correct}/${r.tested} correct` : "not tested";
+    const ok = r && r.tested && r.correct / r.tested >= 0.9;
+    return `<tr><td>${name}</td><td>${n} photos</td><td class="${ok ? "ok" : "warn"}">${ok ? "✓" : "!"} ${score}</td></tr>`;
+  });
+  if (rows.length) lines.push(`<table class="train-table">${rows.join("")}</table>`);
+  box.innerHTML = lines.join("");
+}
+
 async function pollTraining() {
   try {
     const s = await jsonFetch("/api/train/status");
     trainingRunning = !!s.running;
-    if (s.running) {
-      trainState.textContent = `running (pid ${s.pid})`;
-    } else if (s.returncode === 0) {
-      trainState.textContent = "completed";
-    } else if (s.returncode !== null && s.returncode !== undefined) {
-      trainState.textContent = `failed (code ${s.returncode})`;
-    } else {
-      trainState.textContent = "idle";
-    }
     btnTrain.disabled = s.running;
     trainLog.textContent = (s.tail || []).join("\n");
     trainLog.scrollTop = trainLog.scrollHeight;
+
+    let pr = s.progress;
+    if (s.pid === null || s.pid === undefined) {
+      trainCard.hidden = true;
+      trainState.textContent = trainIntro;
+    } else {
+      // Process died without writing a final state (crash / killed).
+      if (!s.running && (!pr || pr.state === "running")) {
+        pr = { ...(pr || {}), state: "error", step: "Training failed",
+               message: "Training stopped unexpectedly. See the technical details below." };
+      }
+      pr = pr || { step: "Getting ready", message: "Starting up…", progress: 0 };
+      trainCard.hidden = false;
+      trainCard.className = pr.state || "running";
+      trainState.textContent = s.running ? "Training… you can leave this page open or come back later." : "";
+      $("train-step").textContent = pr.step || "";
+      $("train-percent").textContent = s.running ? `${Math.round((pr.progress || 0) * 100)}%` :
+        (pr.state === "done" && pr.duration ? `took ${pr.duration}` : "");
+      $("train-bar-fill").style.width = `${Math.round((pr.progress || 0) * 100)}%`;
+      $("train-message").textContent = pr.message || "";
+      renderTrainResult(pr);
+    }
     updateModeHint();
   } catch (e) {
-    trainState.textContent = "error: " + e.message;
+    trainState.textContent = "Could not get the training status: " + e.message;
   }
 }
 

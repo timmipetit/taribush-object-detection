@@ -26,6 +26,8 @@ from pathlib import Path
 import cv2
 from flask import Flask, Response, jsonify, render_template, request, send_from_directory
 
+from camera_source import camera_source
+
 ROOT = Path(__file__).parent.resolve()
 DATA_DIR = ROOT / "data"
 TRAINING_DIR = DATA_DIR / "training"
@@ -38,7 +40,6 @@ TRAINING_LOG = LOG_DIR / "training.log"
 TRAIN_STATUS = LOG_DIR / ".train.status.json"
 
 LABEL_RE = re.compile(r"^[a-zA-Z0-9_\-]{1,40}$")
-CAMERA_INDEX = int(os.environ.get("CAMERA_INDEX", "0"))
 
 app = Flask(__name__, static_folder="static", template_folder="templates")
 app.config["MAX_CONTENT_LENGTH"] = 500 * 1024 * 1024  # 500 MB cap for uploads
@@ -47,8 +48,8 @@ app.config["MAX_CONTENT_LENGTH"] = 500 * 1024 * 1024  # 500 MB cap for uploads
 class Camera:
     """Owns the webcam handle. Background thread keeps the latest JPEG frame."""
 
-    def __init__(self, index: int = 0):
-        self.index = index
+    def __init__(self):
+        self.index: int | str | None = None
         self._cap: cv2.VideoCapture | None = None
         self._lock = threading.Lock()
         self._last_jpeg: bytes | None = None
@@ -73,10 +74,11 @@ class Camera:
         with self._lock:
             if self._cap is not None:
                 return
+            self.index = camera_source()
             cap = cv2.VideoCapture(self.index)
             if not cap.isOpened():
                 cap.release()
-                self._error = f"could not open camera index {self.index}"
+                self._error = f"could not open camera {self.index}"
                 raise RuntimeError(self._error)
             self._cap = cap
             self._error = None
@@ -194,7 +196,7 @@ class ProcessManager:
         }
 
 
-camera = Camera(CAMERA_INDEX)
+camera = Camera()
 detection = ProcessManager("detection", DETECTION_LOG)
 training = ProcessManager("training", TRAINING_LOG)
 
@@ -468,7 +470,7 @@ def detection_status():
 def detection_start():
     if training.is_running():
         return jsonify({"ok": False, "error": "training is running"}), 409
-    camera.close()  # release /dev/video0 so the child can grab it
+    camera.close()  # release the camera so the child can grab it
     result = detection.start([sys.executable, "detect_objects.py"], cwd=ROOT)
     return jsonify(result), (200 if result.get("ok") else 409)
 

@@ -6,6 +6,8 @@ import subprocess
 import os
 from ai_edge_litert.interpreter import Interpreter as TfliteInterpreter
 
+from camera_source import camera_source
+
 # === CONFIG ===
 USB_MOUNT_BASE = "/media"  # Raspberry Pi OS mounts USB sticks here
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -22,7 +24,7 @@ def _tflite_in(directory):
     except OSError:
         return (None, None)
     for f in entries:
-        if f.endswith(".tflite"):
+        if f.endswith(".tflite") and not f.startswith("._"):  # skip macOS AppleDouble junk
             return (directory, os.path.join(directory, f))
     return (None, None)
 
@@ -121,7 +123,22 @@ height = input_details[0]['shape'][1]
 width = input_details[0]['shape'][2]
 
 # === Camera input ===
-cap = cv2.VideoCapture(0)
+def open_camera():
+    """Open the camera, retrying until it is there (e.g. after a USB hiccup)."""
+    while True:
+        src = camera_source()
+        c = cv2.VideoCapture(src)
+        if c.isOpened():
+            print(f"[{datetime.now().strftime('%H:%M:%S')}] Camera opened: {src}")
+            return c
+        c.release()
+        print(f"[{datetime.now().strftime('%H:%M:%S')}] Camera {src} not available, retrying in 2s")
+        time.sleep(2)
+
+
+REOPEN_AFTER_FAILS = 20  # consecutive failed reads (~1s) before reopening
+cap = open_camera()
+read_fails = 0
 
 detection_start = None   # (scene_name, timestamp) for the scene we're tracking
 last_active = time.time()  # last time any known scene was detected
@@ -131,9 +148,19 @@ current_scene = None
 
 def detect_scene():
     """Classify the current frame. Returns (label, confidence)."""
+    global cap, read_fails
     ret, frame = cap.read()
     if not ret:
+        read_fails += 1
+        if read_fails >= REOPEN_AFTER_FAILS:
+            print(f"[{datetime.now().strftime('%H:%M:%S')}] Camera stopped delivering frames, reopening")
+            cap.release()
+            cap = open_camera()
+            read_fails = 0
+        else:
+            time.sleep(0.05)
         return (None, 0)
+    read_fails = 0
 
     # Convert BGR to RGB
     frame_rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)

@@ -303,9 +303,16 @@ async function uploadAudio(label, file) {
   return body;
 }
 
-async function refreshAudio() {
+let lastAudioJson = null;
+
+async function refreshAudio(force = false) {
   try {
     const data = await jsonFetch("/api/audio");
+    // Only rebuild when something changed: rebuilding replaces the <audio>
+    // elements, which stops playback (and loading) every poll.
+    const json = JSON.stringify(data);
+    if (!force && json === lastAudioJson) return;
+    lastAudioJson = json;
     audioList.innerHTML = "";
     if (!data.labels || data.labels.length === 0) {
       audioList.innerHTML = '<p class="hint">No labels yet. Capture some samples or add an MP3 below.</p>';
@@ -354,7 +361,7 @@ async function refreshAudio() {
           if (!f) return;
           try {
             await uploadAudio(row.label, f);
-            refreshAudio();
+            refreshAudio(true);
           } catch (e) {
             alert("Upload failed: " + e.message);
           }

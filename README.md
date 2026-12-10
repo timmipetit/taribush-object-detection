@@ -152,7 +152,8 @@ The device's webcam can only be held by one process at a time. Both `app.py`
 starting the child. Training also stops detection first to free RAM.
 
 The browser just renders the MJPEG stream that `app.py` serves at `/api/stream.mjpg`.
-Set `CAMERA_INDEX=1` (env var) if the default index isn't the camera you want.
+The camera is found automatically via `/dev/v4l/by-id/` (so it survives a USB
+reconnect that renumbers it); set `CAMERA=<index or path>` to override.
 
 ## Data layout
 

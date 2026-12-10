@@ -8,8 +8,8 @@ in-tree web UI + `train.py` (new workflow).
 ## Layout
 
 - `detect_objects.py` — the long-running detector. Loads a `.tflite` model and
-  `labels.txt` from a USB stick (`/media/...` on the Pi, or `data/usb/` for
-  local testing) and plays `<label>.mp3` when a label is seen for 3 seconds.
+  `labels.txt` from `data/usb/` (written by training), falling back to a USB
+  stick (`/media/...` on the Pi) and plays `<label>.mp3` when a label is seen for 3 seconds.
 - `app.py` — Flask web UI (port 5000). Captures training samples from the
   browser, manages the detection subprocess, and triggers training.
 - `train.py` — fine-tunes a Dense head on top of frozen MobileNetV2 features
@@ -80,11 +80,12 @@ Run scripts with `uv run`, e.g. `uv run app.py` or `uv run detect_objects.py`.
 `detect_objects.py` looks for a `.tflite` model in this order:
 
 1. `$MODEL_DIR` — env var override (e.g. `MODEL_DIR=/some/path uv run detect_objects.py`).
-2. A USB stick under `/media/<user>/<stick>/` — for swapping models in the field.
-3. The project's `data/usb/` directory — fallback when no USB stick is present.
+2. The project's `data/usb/` directory — where the web UI writes trained models.
+3. A USB stick under `/media/<user>/<stick>/` — fallback when there is no local model.
 
-So once you've trained via the web UI, the model is immediately usable on the
-same device — no USB stick required.
+So once you've trained via the web UI, the model is used on the next detection
+start, even with a USB stick still plugged in. To go back to the stick's model,
+remove `data/usb/*.tflite`.
 
 ## Managing the systemd service
 
@@ -162,8 +163,8 @@ data/
 ├── training/
 │   ├── empty/      # browser-captured JPEGs
 │   └── person/
-├── usb/            # training output — detector loads from here when no USB
-│   ├── model.tflite #   stick is mounted (override with $MODEL_DIR)
+├── usb/            # training output — detector loads from here first,
+│   ├── model.tflite #   USB stick is the fallback (override with $MODEL_DIR)
 │   ├── labels.txt
 │   └── *.mp3
 ├── detection.log

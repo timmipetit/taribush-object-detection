@@ -30,7 +30,8 @@ def _tflite_in(directory):
 
 
 def find_usb_content():
-    """Find a .tflite model. Priority: MODEL_DIR env var -> USB stick under /media -> local data/usb/.
+    """Find a .tflite model. Priority: MODEL_DIR env var -> local data/usb/ (what the
+    web UI trains into) -> USB stick under /media (fallback).
     Returns (content_dir, model_path) or (None, None)."""
     override = os.environ.get("MODEL_DIR")
     if override:
@@ -38,7 +39,12 @@ def find_usb_content():
         if found[0]:
             print(f"Using MODEL_DIR override: {override}")
             return found
-        print(f"MODEL_DIR={override} set but no .tflite there; trying USB / local fallback")
+        print(f"MODEL_DIR={override} set but no .tflite there; trying local / USB fallback")
+
+    found = _tflite_in(LOCAL_FALLBACK_DIR)
+    if found[0]:
+        print(f"Using local model: {LOCAL_FALLBACK_DIR}")
+        return found
 
     if os.path.isdir(USB_MOUNT_BASE):
         for user_dir in os.listdir(USB_MOUNT_BASE):
@@ -51,12 +57,8 @@ def find_usb_content():
                     continue
                 found = _tflite_in(stick_path)
                 if found[0]:
+                    print(f"No local model; using USB stick: {stick_path}")
                     return found
-
-    found = _tflite_in(LOCAL_FALLBACK_DIR)
-    if found[0]:
-        print(f"No USB stick with a .tflite found; using local fallback: {LOCAL_FALLBACK_DIR}")
-        return found
 
     return (None, None)
 
@@ -80,13 +82,13 @@ def stop_audio(proc):
 
 
 # === Find USB stick ===
-print("Looking for USB stick with a .tflite model...")
+print("Looking for a .tflite model (MODEL_DIR, data/usb/, USB stick)...")
 usb_path, model_path = find_usb_content()
 if not usb_path:
     print("No .tflite model found. Tried:")
     print(f"  - MODEL_DIR env var (set to: {os.environ.get('MODEL_DIR', '<unset>')})")
+    print(f"  - local {LOCAL_FALLBACK_DIR}/")
     print(f"  - USB sticks under {USB_MOUNT_BASE}/")
-    print(f"  - local fallback {LOCAL_FALLBACK_DIR}/")
     print("Expected files (in whichever location is used):")
     print("  - a .tflite model file")
     print("  - labels.txt")

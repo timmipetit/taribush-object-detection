@@ -404,7 +404,7 @@ pollDetection();
 pollTraining();
 setInterval(() => {
   pollDetection();
-  if (trainingRunning) pollTraining();
+  pollTraining();  // always: another browser may have started training
 }, 2000);
 setInterval(refreshSamples, 5000);
 setInterval(refreshAudio, 10000);

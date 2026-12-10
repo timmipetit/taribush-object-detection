@@ -23,40 +23,46 @@
 
   <section id="capture-panel">
     <h2>Capture</h2>
-    <div class="row">
-      <div class="stream-wrap">
-        <img id="stream" alt="webcam stream (closed)">
-        <div id="stream-placeholder">Camera off</div>
+    <div class="capture-grid">
+      <div class="capture-main">
+        <div class="stream-wrap">
+          <img id="stream" alt="webcam stream (closed)">
+          <div id="stream-placeholder">Camera off</div>
+        </div>
+        <div class="capture-bar">
+          <button id="btn-camera-toggle" class="secondary">Open camera</button>
+          <button id="btn-capture" disabled>Capture (space)</button>
+        </div>
+        <p id="capture-target" class="hint"></p>
       </div>
-      <div class="capture-controls">
-        <label>Label:
-          <select id="label-select">
-            <option value="">(new label below)</option>
-          </select>
-        </label>
-        <label>New label:
-          <input id="label-input" type="text" placeholder="e.g. empty, person, dog" maxlength="40">
-        </label>
-        <button id="btn-capture" disabled>Capture (space)</button>
-        <button id="btn-camera-toggle">Open camera</button>
-        <p class="hint">Stop detection first to free the camera.</p>
-      </div>
+
+      <aside class="labels-panel">
+        <h3>Labels</h3>
+        <div id="sample-counts"></div>
+        <button id="btn-new-label" class="add-label">+ New label</button>
+        <form id="new-label-form" hidden>
+          <input id="new-label-input" type="text" placeholder="label name" maxlength="40"
+                 pattern="[a-zA-Z0-9_\-]{1,40}" title="letters, digits, _ or -" autocomplete="off">
+          <button type="submit" class="small">Create</button>
+          <button type="button" id="new-label-cancel" class="secondary small">Cancel</button>
+        </form>
+        <div id="dataset-actions">
+          <button id="btn-export" class="secondary small">Export .zip</button>
+          <button id="btn-import" class="secondary small">Import .zip</button>
+          <input id="import-file" type="file" accept=".zip,application/zip" hidden>
+          <span id="import-status" class="hint"></span>
+        </div>
+      </aside>
     </div>
-    <div id="sample-counts"></div>
+
     <div id="sample-gallery" hidden>
       <div class="gallery-head">
         <strong id="gallery-title"></strong>
         <span class="hint">Click a photo to enlarge, × to delete it.</span>
-        <button id="gallery-delete-label" class="danger">Delete label</button>
-        <button id="gallery-close" class="secondary">Close</button>
+        <button id="gallery-delete-label" class="danger small">Delete label</button>
+        <button id="gallery-close" class="secondary small">Close</button>
       </div>
       <div id="gallery-grid"></div>
-    </div>
-    <div class="row" id="dataset-actions">
-      <button id="btn-export">Export dataset (.zip)</button>
-      <button id="btn-import">Import dataset (.zip)</button>
-      <input id="import-file" type="file" accept=".zip,application/zip" hidden>
-      <span id="import-status" class="hint"></span>
     </div>
   </section>
 

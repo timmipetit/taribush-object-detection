@@ -2,8 +2,6 @@ const $ = (id) => document.getElementById(id);
 
 const stream = $("stream");
 const streamPlaceholder = $("stream-placeholder");
-const labelSelect = $("label-select");
-const labelInput = $("label-input");
 const btnCapture = $("btn-capture");
 const btnCameraToggle = $("btn-camera-toggle");
 const btnDetStart = $("btn-detection-start");
@@ -54,10 +52,16 @@ async function jsonFetch(url, opts = {}) {
   return body;
 }
 
-function activeLabel() {
-  const typed = labelInput.value.trim();
-  if (typed) return typed;
-  return labelSelect.value;
+const LABEL_RE = /^[a-zA-Z0-9_\-]{1,40}$/;
+const captureTarget = $("capture-target");
+
+// Capture always goes into the label whose photos are open below the preview.
+function updateCaptureButton() {
+  btnCapture.disabled = !cameraOpen || !galleryLabel;
+  btnCapture.textContent = galleryLabel ? `Capture into "${galleryLabel}" (space)` : "Capture (space)";
+  captureTarget.textContent = galleryLabel
+    ? ""
+    : "Pick a label on the right (or create one) to capture into it.";
 }
 
 function showStream(on) {
@@ -77,33 +81,56 @@ async function refreshSamples() {
   const labels = data.labels || {};
   const names = Object.keys(labels).sort();
 
-  const current = labelSelect.value;
-  labelSelect.innerHTML = '<option value="">(new label below)</option>';
-  for (const name of names) {
-    const opt = document.createElement("option");
-    opt.value = name;
-    opt.textContent = `${name} (${labels[name]})`;
-    labelSelect.appendChild(opt);
-  }
-  if (names.includes(current)) labelSelect.value = current;
-
   sampleCounts.innerHTML = "";
   if (names.length === 0) {
-    sampleCounts.textContent = "No samples yet.";
+    sampleCounts.innerHTML = '<p class="hint">No labels yet.</p>';
     return;
   }
   for (const name of names) {
-    const pill = document.createElement("span");
-    pill.className = "label-pill" + (name === galleryLabel ? " active" : "");
-    const open = document.createElement("button");
-    open.className = "open";
-    open.textContent = `${name}: ${labels[name]}`;
-    open.title = "Show photos";
-    open.onclick = () => (name === galleryLabel ? closeGallery() : openGallery(name));
-    pill.appendChild(open);
-    sampleCounts.appendChild(pill);
+    const row = document.createElement("button");
+    row.className = "label-item" + (name === galleryLabel ? " active" : "");
+    row.title = name === galleryLabel ? "Close photos" : "Show photos";
+    const n = document.createElement("span");
+    n.className = "name";
+    n.textContent = name;
+    const c = document.createElement("span");
+    c.className = "count";
+    c.textContent = labels[name];
+    row.append(n, c);
+    row.onclick = () => (name === galleryLabel ? closeGallery() : openGallery(name));
+    sampleCounts.appendChild(row);
   }
 }
+
+// === Create a new label ===
+const btnNewLabel = $("btn-new-label");
+const newLabelForm = $("new-label-form");
+const newLabelInput = $("new-label-input");
+
+function showNewLabelForm(show) {
+  btnNewLabel.hidden = show;
+  newLabelForm.hidden = !show;
+  if (show) { newLabelInput.value = ""; newLabelInput.focus(); }
+}
+btnNewLabel.onclick = () => showNewLabelForm(true);
+$("new-label-cancel").onclick = () => showNewLabelForm(false);
+newLabelInput.addEventListener("keydown", (e) => { if (e.key === "Escape") showNewLabelForm(false); });
+newLabelForm.onsubmit = async (e) => {
+  e.preventDefault();
+  const label = newLabelInput.value.trim();
+  if (!LABEL_RE.test(label)) {
+    alert("Label must be 1-40 characters: letters, digits, _ or -");
+    return;
+  }
+  try {
+    await jsonFetch(`/api/samples/${encodeURIComponent(label)}`, { method: "POST" });
+  } catch (err) {
+    alert("Could not create label: " + err.message);
+    return;
+  }
+  showNewLabelForm(false);
+  openGallery(label);
+};
 
 // === Per-label photo gallery ===
 let galleryLabel = null;
@@ -113,6 +140,7 @@ function closeGallery() {
   galleryItems = [];
   gallery.hidden = true;
   datasetActions.hidden = false;
+  updateCaptureButton();
   galleryGrid.innerHTML = "";
   refreshSamples();
 }
@@ -125,6 +153,7 @@ async function openGallery(label) {
   galleryLabel = label;
   gallery.hidden = false;
   datasetActions.hidden = true;  // export/import only with no label open
+  updateCaptureButton();
   galleryTitle.textContent = `${label} — loading…`;
   galleryGrid.innerHTML = "";
   refreshSamples();  // highlight the active pill
@@ -139,25 +168,27 @@ async function openGallery(label) {
   setGalleryTitle(data.files.length);
   const base = `/api/samples/${encodeURIComponent(label)}/`;
   galleryItems = data.files.map((fname) => ({ fname, url: base + encodeURIComponent(fname) }));
-  for (const item of galleryItems) {
-    const tile = document.createElement("div");
-    tile.className = "thumb";
-    const img = document.createElement("img");
-    img.loading = "lazy";
-    img.src = item.url;
-    img.alt = item.fname;
-    img.title = item.fname;
-    img.onclick = () => openPhoto(galleryItems.indexOf(item));
-    const del = document.createElement("button");
-    del.className = "thumb-del";
-    del.textContent = "×";
-    del.title = "Delete this photo";
-    del.onclick = () => deletePhoto(item);
-    tile.appendChild(img);
-    tile.appendChild(del);
-    item.tile = tile;
-    galleryGrid.appendChild(tile);
-  }
+  for (const item of galleryItems) galleryGrid.appendChild(makeTile(item));
+}
+
+function makeTile(item) {
+  const tile = document.createElement("div");
+  tile.className = "thumb";
+  const img = document.createElement("img");
+  img.loading = "lazy";
+  img.src = item.url;
+  img.alt = item.fname;
+  img.title = item.fname;
+  img.onclick = () => openPhoto(galleryItems.indexOf(item));
+  const del = document.createElement("button");
+  del.className = "thumb-del";
+  del.textContent = "×";
+  del.title = "Delete this photo";
+  del.onclick = () => deletePhoto(item);
+  tile.appendChild(img);
+  tile.appendChild(del);
+  item.tile = tile;
+  return tile;
 }
 
 let galleryItems = [];
@@ -216,8 +247,8 @@ async function openCamera() {
     await jsonFetch("/api/camera/open", { method: "POST" });
     cameraOpen = true;
     showStream(true);
-    btnCapture.disabled = false;
     btnCameraToggle.textContent = "Close camera";
+    updateCaptureButton();
     updateModeHint();
   } catch (e) {
     alert("Could not open camera: " + e.message);
@@ -230,28 +261,32 @@ async function closeCamera() {
   } catch (e) { /* ignore */ }
   cameraOpen = false;
   showStream(false);
-  btnCapture.disabled = true;
   btnCameraToggle.textContent = "Open camera";
+  updateCaptureButton();
   updateModeHint();
 }
 
 btnCameraToggle.onclick = () => (cameraOpen ? closeCamera() : openCamera());
 
 async function capture() {
-  const label = activeLabel();
-  if (!label) {
-    alert("Choose or type a label first.");
-    return;
-  }
-  if (!cameraOpen) {
-    alert("Open the camera first.");
-    return;
-  }
+  const label = galleryLabel;
+  if (!label || !cameraOpen) return;
   try {
-    await jsonFetch("/api/samples", {
+    const r = await jsonFetch("/api/samples", {
       method: "POST",
       body: JSON.stringify({ label }),
     });
+    if (galleryLabel === label) {
+      // Newest first: show the new photo at the front of the list.
+      const item = { fname: r.filename, url: `/api/samples/${encodeURIComponent(label)}/${encodeURIComponent(r.filename)}` };
+      galleryItems.unshift(item);
+      const tile = makeTile(item);
+      galleryGrid.querySelectorAll(".just-added").forEach((t) => t.classList.remove("just-added"));
+      tile.classList.add("just-added");
+      galleryGrid.prepend(tile);
+      galleryGrid.scrollTop = 0;
+      setGalleryTitle(r.count);
+    }
     refreshSamples();
   } catch (e) {
     alert("Capture failed: " + e.message);
@@ -260,8 +295,8 @@ async function capture() {
 
 btnCapture.onclick = capture;
 window.addEventListener("keydown", (e) => {
-  if (e.code === "Space" && !btnCapture.disabled &&
-      document.activeElement !== labelInput) {
+  const typing = ["INPUT", "TEXTAREA", "SELECT"].includes(document.activeElement?.tagName);
+  if (e.code === "Space" && !btnCapture.disabled && !typing && !viewer.open) {
     e.preventDefault();
     capture();
   }
@@ -277,8 +312,8 @@ btnDetStart.onclick = async () => {
   // Server closed the camera as part of starting detection.
   cameraOpen = false;
   showStream(false);
-  btnCapture.disabled = true;
   btnCameraToggle.textContent = "Open camera";
+  updateCaptureButton();
   pollDetection();
 };
 
@@ -330,8 +365,8 @@ btnTrain.onclick = async () => {
   }
   cameraOpen = false;
   showStream(false);
-  btnCapture.disabled = true;
   btnCameraToggle.textContent = "Open camera";
+  updateCaptureButton();
   pollTraining();
 };
 
@@ -381,13 +416,12 @@ async function pollCamera() {
       cameraOpen = s.open;
       if (s.open) {
         showStream(true);
-        btnCapture.disabled = false;
         btnCameraToggle.textContent = "Close camera";
       } else {
         showStream(false);
-        btnCapture.disabled = true;
         btnCameraToggle.textContent = "Open camera";
       }
+      updateCaptureButton();
       updateModeHint();
     }
   } catch { /* ignore */ }
@@ -399,7 +433,7 @@ function updateModeHint() {
   } else if (detectionRunning) {
     modeHint.textContent = "Detection has the camera. Stop it to capture new samples.";
   } else if (cameraOpen) {
-    modeHint.textContent = "Capture mode active. Pick a label and hit space.";
+    modeHint.textContent = "Capture mode active. Open a label below and hit space.";
   } else {
     modeHint.textContent = "Open the camera to capture samples, or start detection.";
   }
@@ -519,6 +553,7 @@ async function refreshAudio(force = false) {
 
 refreshSamples();
 refreshAudio();
+updateCaptureButton();
 pollCamera();
 pollDetection();
 pollTraining();

@@ -310,6 +310,16 @@ def _natural_key(name: str):
     return [int(t) if t.isdigit() else t for t in re.split(r"(\d+)", name)]
 
 
+@app.route("/api/samples/<label>", methods=["POST"])
+def create_label(label):
+    if not LABEL_RE.match(label):
+        return jsonify({"error": "label must be 1-40 chars, letters/digits/_/- only"}), 400
+    label_dir = TRAINING_DIR / label
+    existed = label_dir.is_dir()
+    label_dir.mkdir(parents=True, exist_ok=True)
+    return jsonify({"ok": True, "label": label, "existed": existed})
+
+
 @app.route("/api/samples/<label>", methods=["GET"])
 def list_label_samples(label):
     if not LABEL_RE.match(label):

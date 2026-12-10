@@ -43,6 +43,15 @@
       </div>
     </div>
     <div id="sample-counts"></div>
+    <div id="sample-gallery" hidden>
+      <div class="gallery-head">
+        <strong id="gallery-title"></strong>
+        <span class="hint">Click a photo to enlarge, × to delete it.</span>
+        <button id="gallery-delete-label" class="danger">Delete label</button>
+        <button id="gallery-close" class="secondary">Close</button>
+      </div>
+      <div id="gallery-grid"></div>
+    </div>
     <div class="row" id="dataset-actions">
       <button id="btn-export">Export dataset (.zip)</button>
       <button id="btn-import">Import dataset (.zip)</button>
@@ -68,6 +77,19 @@
     </div>
     <pre id="train-log" class="log"></pre>
   </section>
+
+  <dialog id="photo-viewer">
+    <div class="viewer-body">
+      <img id="viewer-img" alt="">
+      <div class="viewer-bar">
+        <button id="viewer-prev" class="secondary" title="Previous (←)">‹</button>
+        <span id="viewer-name"></span>
+        <button id="viewer-next" class="secondary" title="Next (→)">›</button>
+        <button id="viewer-delete" class="danger">Delete</button>
+        <button id="viewer-close" class="secondary">Close</button>
+      </div>
+    </div>
+  </dialog>
 
   <script src="/static/app.js"></script>
 </body>

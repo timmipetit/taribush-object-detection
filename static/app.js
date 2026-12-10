@@ -20,6 +20,24 @@ const trainState = $("train-state");
 const trainLog = $("train-log");
 const sampleCounts = $("sample-counts");
 const modeHint = $("mode-hint");
+const gallery = $("sample-gallery");
+const galleryTitle = $("gallery-title");
+const galleryGrid = $("gallery-grid");
+const datasetActions = $("dataset-actions");
+$("gallery-close").onclick = () => closeGallery();
+$("gallery-delete-label").onclick = async () => {
+  const label = galleryLabel;
+  if (!label) return;
+  const n = galleryItems.length;
+  if (!confirm(`Delete label "${label}" and all ${n} photo${n === 1 ? "" : "s"}? This cannot be undone.`)) return;
+  try {
+    await jsonFetch(`/api/samples/${encodeURIComponent(label)}`, { method: "DELETE" });
+  } catch (e) {
+    alert("Delete failed: " + e.message);
+    return;
+  }
+  closeGallery();
+};
 
 let cameraOpen = false;
 let detectionRunning = false;
@@ -76,20 +94,122 @@ async function refreshSamples() {
   }
   for (const name of names) {
     const pill = document.createElement("span");
-    pill.className = "label-pill";
-    pill.innerHTML = `<span>${name}: ${labels[name]}</span>`;
-    const del = document.createElement("button");
-    del.className = "del";
-    del.textContent = "delete";
-    del.onclick = async () => {
-      if (!confirm(`Delete all ${labels[name]} samples for "${name}"?`)) return;
-      await jsonFetch(`/api/samples/${encodeURIComponent(name)}`, { method: "DELETE" });
-      refreshSamples();
-    };
-    pill.appendChild(del);
+    pill.className = "label-pill" + (name === galleryLabel ? " active" : "");
+    const open = document.createElement("button");
+    open.className = "open";
+    open.textContent = `${name}: ${labels[name]}`;
+    open.title = "Show photos";
+    open.onclick = () => (name === galleryLabel ? closeGallery() : openGallery(name));
+    pill.appendChild(open);
     sampleCounts.appendChild(pill);
   }
 }
+
+// === Per-label photo gallery ===
+let galleryLabel = null;
+
+function closeGallery() {
+  galleryLabel = null;
+  galleryItems = [];
+  gallery.hidden = true;
+  datasetActions.hidden = false;
+  galleryGrid.innerHTML = "";
+  refreshSamples();
+}
+
+function setGalleryTitle(count) {
+  galleryTitle.textContent = `${galleryLabel} — ${count} photo${count === 1 ? "" : "s"}`;
+}
+
+async function openGallery(label) {
+  galleryLabel = label;
+  gallery.hidden = false;
+  datasetActions.hidden = true;  // export/import only with no label open
+  galleryTitle.textContent = `${label} — loading…`;
+  galleryGrid.innerHTML = "";
+  refreshSamples();  // highlight the active pill
+  let data;
+  try {
+    data = await jsonFetch(`/api/samples/${encodeURIComponent(label)}`);
+  } catch (e) {
+    galleryTitle.textContent = `${label} — error: ${e.message}`;
+    return;
+  }
+  if (galleryLabel !== label) return;  // user switched label meanwhile
+  setGalleryTitle(data.files.length);
+  const base = `/api/samples/${encodeURIComponent(label)}/`;
+  galleryItems = data.files.map((fname) => ({ fname, url: base + encodeURIComponent(fname) }));
+  for (const item of galleryItems) {
+    const tile = document.createElement("div");
+    tile.className = "thumb";
+    const img = document.createElement("img");
+    img.loading = "lazy";
+    img.src = item.url;
+    img.alt = item.fname;
+    img.title = item.fname;
+    img.onclick = () => openPhoto(galleryItems.indexOf(item));
+    const del = document.createElement("button");
+    del.className = "thumb-del";
+    del.textContent = "×";
+    del.title = "Delete this photo";
+    del.onclick = () => deletePhoto(item);
+    tile.appendChild(img);
+    tile.appendChild(del);
+    item.tile = tile;
+    galleryGrid.appendChild(tile);
+  }
+}
+
+let galleryItems = [];
+
+async function deletePhoto(item) {
+  if (!confirm(`Delete ${item.fname} from "${galleryLabel}"?`)) return false;
+  try {
+    const r = await jsonFetch(item.url, { method: "DELETE" });
+    item.tile.remove();
+    galleryItems = galleryItems.filter((x) => x !== item);
+    setGalleryTitle(r.count);
+    refreshSamples();
+    return true;
+  } catch (e) {
+    alert("Delete failed: " + e.message);
+    return false;
+  }
+}
+
+// === Photo viewer modal ===
+const viewer = $("photo-viewer");
+const viewerImg = $("viewer-img");
+const viewerName = $("viewer-name");
+let viewerIndex = -1;
+
+function openPhoto(index) {
+  if (index < 0 || index >= galleryItems.length) return;
+  viewerIndex = index;
+  const item = galleryItems[index];
+  viewerImg.src = item.url;
+  viewerImg.alt = item.fname;
+  viewerName.textContent = `${galleryLabel} / ${item.fname}  (${index + 1} of ${galleryItems.length})`;
+  $("viewer-prev").disabled = index === 0;
+  $("viewer-next").disabled = index === galleryItems.length - 1;
+  if (!viewer.open) viewer.showModal();
+}
+
+$("viewer-prev").onclick = () => openPhoto(viewerIndex - 1);
+$("viewer-next").onclick = () => openPhoto(viewerIndex + 1);
+$("viewer-close").onclick = () => viewer.close();
+$("viewer-delete").onclick = async () => {
+  const item = galleryItems[viewerIndex];
+  if (!item || !(await deletePhoto(item))) return;
+  if (galleryItems.length === 0) viewer.close();
+  else openPhoto(Math.min(viewerIndex, galleryItems.length - 1));
+};
+// Click on the dark backdrop (outside the content box) closes the viewer.
+viewer.addEventListener("click", (e) => { if (e.target === viewer) viewer.close(); });
+viewer.addEventListener("keydown", (e) => {
+  if (e.key === "ArrowLeft") { e.preventDefault(); openPhoto(viewerIndex - 1); }
+  if (e.key === "ArrowRight") { e.preventDefault(); openPhoto(viewerIndex + 1); }
+});
 
 async function openCamera() {
   try {

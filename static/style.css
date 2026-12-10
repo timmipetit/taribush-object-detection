@@ -8,6 +8,7 @@
 }
 
 * { box-sizing: border-box; }
+[hidden] { display: none !important; }  /* beat .row's display:flex */
 
 body {
   font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
@@ -107,13 +108,16 @@ input, select {
   gap: 0.5rem;
   font-size: 0.9rem;
 }
-.label-pill .del {
+.label-pill.active { background: var(--accent); }
+.label-pill.active .open { color: white; }
+.label-pill .open {
   background: none;
-  color: var(--danger);
   border: none;
   padding: 0;
-  cursor: pointer;
+  color: var(--accent);
   font-size: 0.9rem;
+  text-decoration: underline dotted;
+  text-underline-offset: 3px;
 }
 
 .log {
@@ -167,3 +171,104 @@ input, select {
   border-color: var(--danger);
 }
 .no-audio { color: var(--muted); font-style: italic; }
+
+#sample-gallery {
+  margin-top: 0.75rem;
+  padding: 0.75rem;
+  background: #f9f9fb;
+  border: 1px solid #ececef;
+  border-radius: 8px;
+}
+.gallery-head {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  margin-bottom: 0.75rem;
+}
+.gallery-head .hint { flex: 1; margin: 0; }
+.gallery-head button.secondary {
+  background: white;
+  color: var(--accent);
+  padding: 0.25rem 0.75rem;
+}
+.gallery-head button.danger {
+  background: white;
+  color: var(--danger);
+  border-color: var(--danger);
+  padding: 0.25rem 0.75rem;
+}
+#gallery-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(96px, 1fr));
+  gap: 0.4rem;
+  max-height: 420px;
+  overflow-y: auto;
+}
+.thumb {
+  position: relative;
+  aspect-ratio: 1;
+  background: #e5e5ea;
+  border-radius: 4px;
+  overflow: hidden;
+}
+.thumb img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+  cursor: zoom-in;
+}
+.thumb-del {
+  position: absolute;
+  top: 3px;
+  right: 3px;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  line-height: 22px;
+  border-radius: 50%;
+  border: none;
+  background: rgba(192, 57, 43, 0.9);
+  font-size: 16px;
+  opacity: 0;
+  transition: opacity 0.1s;
+}
+.thumb:hover .thumb-del,
+.thumb-del:focus-visible { opacity: 1; }
+@media (hover: none) { .thumb-del { opacity: 1; } }
+
+#photo-viewer {
+  border: none;
+  border-radius: 10px;
+  padding: 0;
+  max-width: min(92vw, 900px);
+  background: var(--panel);
+}
+#photo-viewer::backdrop { background: rgba(0, 0, 0, 0.7); }
+.viewer-body { display: flex; flex-direction: column; }
+#viewer-img {
+  display: block;
+  width: min(92vw, 900px);
+  max-height: 75vh;
+  object-fit: contain;
+  background: #000;
+}
+.viewer-bar {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.6rem 0.75rem;
+}
+#viewer-name {
+  flex: 1;
+  color: var(--muted);
+  font-size: 0.9rem;
+  text-align: center;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.viewer-bar button { padding: 0.35rem 0.8rem; }
+.viewer-bar button.secondary { background: white; color: var(--accent); }
+.viewer-bar button.secondary:disabled { color: #bbb; border-color: #ddd; background: white; }
+.viewer-bar button.danger { background: white; color: var(--danger); border-color: var(--danger); }

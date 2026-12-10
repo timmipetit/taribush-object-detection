@@ -303,6 +303,48 @@ def create_sample():
     return jsonify({"ok": True, "label": label, "filename": fname, "count": count})
 
 
+SAMPLE_RE = re.compile(r"^[a-zA-Z0-9_\-][a-zA-Z0-9_\-.]{0,100}\.jpg$")
+
+
+def _natural_key(name: str):
+    return [int(t) if t.isdigit() else t for t in re.split(r"(\d+)", name)]
+
+
+@app.route("/api/samples/<label>", methods=["GET"])
+def list_label_samples(label):
+    if not LABEL_RE.match(label):
+        return jsonify({"error": "invalid label"}), 400
+    label_dir = TRAINING_DIR / label
+    if not label_dir.is_dir():
+        return jsonify({"error": "unknown label"}), 404
+    files = sorted(
+        (f.name for f in label_dir.glob("*.jpg") if SAMPLE_RE.match(f.name)),
+        key=_natural_key,
+        reverse=True,  # newest captures (largest timestamps) first
+    )
+    return jsonify({"label": label, "files": files})
+
+
+@app.route("/api/samples/<label>/<fname>", methods=["GET"])
+def get_sample(label, fname):
+    if not LABEL_RE.match(label) or not SAMPLE_RE.match(fname):
+        return jsonify({"error": "invalid name"}), 400
+    # Sample files never change once written, so let the browser cache them.
+    return send_from_directory(TRAINING_DIR / label, fname, mimetype="image/jpeg", max_age=86400)
+
+
+@app.route("/api/samples/<label>/<fname>", methods=["DELETE"])
+def delete_sample(label, fname):
+    if not LABEL_RE.match(label) or not SAMPLE_RE.match(fname):
+        return jsonify({"error": "invalid name"}), 400
+    path = TRAINING_DIR / label / fname
+    if not path.is_file():
+        return jsonify({"error": "not found"}), 404
+    path.unlink()
+    count = sum(1 for _ in (TRAINING_DIR / label).glob("*.jpg"))
+    return jsonify({"ok": True, "count": count})
+
+
 @app.route("/api/samples/<label>", methods=["DELETE"])
 def delete_label(label):
     if not LABEL_RE.match(label):
